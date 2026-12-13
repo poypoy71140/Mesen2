@@ -639,6 +639,7 @@ namespace Mesen.Debugger.Utilities
 		IncreaseSpeed,
 		DecreaseSpeed,
 		ShowFps,
+		SpeedrunMode,
 
 		[IconFile("Fullscreen")]
 		VideoScale,

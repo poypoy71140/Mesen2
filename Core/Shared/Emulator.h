@@ -20,6 +20,7 @@ class NotificationManager;
 class EmuSettings;
 class SaveStateManager;
 class RewindManager;
+class SpeedrunTimer;
 class BatteryManager;
 class CheatManager;
 class MovieManager;
@@ -85,6 +86,7 @@ private:
 	const shared_ptr<GameServer> _gameServer;
 	const shared_ptr<GameClient> _gameClient;
 	const shared_ptr<RewindManager> _rewindManager;
+	const shared_ptr<SpeedrunTimer> _speedrunTimer;
 
 	thread_local static thread::id _currentThreadId;
 	thread::id _emulationThreadId;
@@ -195,6 +197,7 @@ public:
 	EmuSettings* GetSettings() { return _settings.get(); }
 	SaveStateManager* GetSaveStateManager() { return _saveStateManager.get(); }
 	RewindManager* GetRewindManager() { return _rewindManager.get(); }
+	SpeedrunTimer* GetSpeedrunTimer() { return _speedrunTimer.get(); }
 	DebugHud* GetDebugHud() { return _debugHud.get(); }
 	DebugHud* GetScriptHud() { return _scriptHud.get(); }
 	BatteryManager* GetBatteryManager() { return _batteryManager.get(); }

@@ -1102,6 +1102,15 @@
     <ClInclude Include="Shared\Video\SystemHud.h">
       <Filter>Shared\Video</Filter>
     </ClInclude>
+    <ClCompile Include="Shared\Speedrun\SpeedrunTimer.cpp">
+      <Filter>Shared</Filter>
+    </ClCompile>
+    <ClInclude Include="Shared\Speedrun\SpeedrunTimer.h">
+      <Filter>Shared</Filter>
+    </ClInclude>
+    <ClInclude Include="Shared\Speedrun\SmbSpeedrunGame.h">
+      <Filter>Shared</Filter>
+    </ClInclude>
     <ClCompile Include="Shared\Video\VideoDecoder.cpp">
       <Filter>Shared\Video</Filter>
     </ClCompile>

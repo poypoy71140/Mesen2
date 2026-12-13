@@ -761,6 +761,17 @@ namespace Mesen.ViewModels
 				GetSoundRecorderMenu(wnd),
 				GetVideoRecorderMenu(wnd),
 
+				new ContextMenuSeparator(),
+
+				new MainMenuAction() {
+					ActionType = ActionType.SpeedrunMode,
+					IsSelected = () => ConfigManager.Config.Preferences.SpeedrunMode,
+					OnClick = () => {
+						ConfigManager.Config.Preferences.SpeedrunMode = !ConfigManager.Config.Preferences.SpeedrunMode;
+						ConfigManager.Config.Preferences.ApplyConfig();
+					}
+				},
+
 				new ContextMenuSeparator() {
 					IsVisible = () => MainWindow.RomInfo.ConsoleType == ConsoleType.Nes
 				},

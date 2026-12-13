@@ -746,6 +746,7 @@
 			<Control ID="chkShowFullPathInRecents">Show full file path in recent file list</Control>
 			<Control ID="chkShowFrameCounter">Show frame counter</Control>
 			<Control ID="chkShowGameTimer">Show game timer</Control>
+			<Control ID="chkSpeedrunMode">Speedrun mode (automatic timer with splits)</Control>
 			<Control ID="chkShowLagCounter">Show lag counter</Control>
 			<Control ID="btnResetLagCounter">Reset lag counter</Control>
 			<Control ID="chkShowVsConfigOnLoad">Show game configuration dialog when loading VS System games</Control>
@@ -3551,6 +3552,7 @@ E
 			<Value ID="HalfSpeed">Half (50%)</Value>
 			<Value ID="QuarterSpeed">Quarter (25%)</Value>
 			<Value ID="ShowFps">Show FPS</Value>
+			<Value ID="SpeedrunMode">Speedrun Mode</Value>
 
 			<Value ID="VideoScale">Video Size</Value>
 			<Value ID="AspectRatio">Aspect Ratio</Value>

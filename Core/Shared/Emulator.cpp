@@ -23,6 +23,7 @@
 #include "Shared/SystemActionManager.h"
 #include "Shared/TimingInfo.h"
 #include "Shared/HistoryViewer.h"
+#include "Shared/Speedrun/SpeedrunTimer.h"
 #include "Netplay/GameServer.h"
 #include "Netplay/GameClient.h"
 #include "Shared/Interfaces/IConsole.h"
@@ -64,7 +65,8 @@ Emulator::Emulator() :
 	_historyViewer(new HistoryViewer(this)),
 	_gameServer(new GameServer(this)),
 	_gameClient(new GameClient(this)),
-	_rewindManager(new RewindManager(this))
+	_rewindManager(new RewindManager(this)),
+	_speedrunTimer(new SpeedrunTimer(this))
 {
 	_paused = false;
 	_pauseOnNextFrame = false;
@@ -77,6 +79,8 @@ Emulator::Emulator() :
 	_blockDebuggerRequestCount = 0;
 
 	_videoDecoder->Init();
+
+	_notificationManager->RegisterNotificationListener(_speedrunTimer);
 }
 
 Emulator::~Emulator()
@@ -250,6 +254,8 @@ void Emulator::OnBeforeSendFrame()
 void Emulator::ProcessEndOfFrame()
 {
 	if(!_isRunAheadFrame) {
+		_speedrunTimer->ProcessFrame();
+
 		_frameLimiter->ProcessFrame();
 		while(_frameLimiter->WaitForNextFrame()) {
 			if(_stopFlag || _frameDelay != GetFrameDelay() || _paused || _pauseOnNextFrame || _lockCounter > 0) {
