@@ -52,6 +52,17 @@ namespace Mesen.Controls
 			}
 		}
 
+		public static readonly GamePanelIcon Heart = new(
+			".##.##..",
+			"#######.",
+			"#######.",
+			"#######.",
+			"#######.",
+			".#####..",
+			"..###...",
+			"...#...."
+		);
+
 		public static readonly GamePanelIcon Skull = new(
 			"...######...",
 			"..########..",

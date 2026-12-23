@@ -17,12 +17,15 @@ namespace Mesen.Controls
 		private const double PixelRatio = 1.25; //Pixels are wider than they are tall when the game is displayed in 4:3
 
 		private readonly byte[] _pixels = new byte[8 * Rows];
+		private readonly NesSprite? _rightHalf;
 		private readonly bool _mirrored;
 
+		/// <param name="rightHalf">16x16 sprites that are not symmetrical use another 8x16 sprite for the right half</param>
 		/// <param name="data">Contains the 2 tiles used by the sprite, at the specified offset</param>
-		public NesSprite(byte[] data, int offset, bool mirrored, bool flipped = false)
+		public NesSprite(byte[] data, int offset, bool mirrored, bool flipped = false, NesSprite? rightHalf = null)
 		{
 			_mirrored = mirrored;
+			_rightHalf = rightHalf;
 			for(int y = 0; y < Rows; y++) {
 				int row = offset + (y / 8) * 16 + (y % 8);
 				for(int x = 0; x < 8; x++) {
@@ -40,7 +43,7 @@ namespace Mesen.Controls
 		{
 			double height = Math.Min(area.Height / Rows, area.Width / (16 * PixelRatio));
 			double width = height * PixelRatio;
-			int columns = _mirrored ? 16 : 8;
+			int columns = _mirrored || _rightHalf != null ? 16 : 8;
 			Matrix transform = Matrix.CreateScale(width, height) * Matrix.CreateTranslation(area.Center.X - columns * width / 2, area.Center.Y - Rows * height / 2);
 
 			//Avoids visible lines between the pixels
@@ -62,7 +65,10 @@ namespace Mesen.Controls
 
 		private int GetColor(int x, int y)
 		{
-			return this[x < 8 ? x : 15 - x, y];
+			if(x < 8) {
+				return this[x, y];
+			}
+			return _rightHalf != null ? _rightHalf[x - 8, y] : this[15 - x, y];
 		}
 
 		/// <summary>Returns the brush for a color of the NES palette (0x00 to 0x3F)</summary>
