@@ -360,7 +360,8 @@ namespace Mesen.Controls
 			return columns.Count > 0 ? (columns.Min() + columns.Max() + 1 - VisibleColumns) / 2.0 : 0;
 		}
 
-		public void Draw(DrawingContext context, Rect area, bool hasMap, bool hasCompass, Action<Rect> drawLink, Action<Rect> drawTriforce)
+		/// <param name="colors">Colors of the background and of the rooms that were not visited</param>
+		public void Draw(DrawingContext context, Rect area, bool hasMap, bool hasCompass, int[] colors, Action<Rect> drawLink, Action<Rect> drawTriforce)
 		{
 			if(_state.Length == 0) {
 				return;
@@ -376,8 +377,8 @@ namespace Mesen.Controls
 				return;
 			}
 
-			IBrush unvisited = NesSprite.GetBrush(0x17);
-			context.FillRectangle(NesSprite.GetBrush(0x27), area);
+			IBrush unvisited = NesSprite.GetBrush(colors[1]);
+			context.FillRectangle(NesSprite.GetBrush(colors[0]), area);
 			for(int i = 0; i < RoomCount; i++) {
 				bool visited = (_state[i] & VisitedFlag) != 0;
 				if(!_rooms[i] || (!visited && !hasMap)) {

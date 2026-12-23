@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Media;
+using Mesen.Config;
 using Mesen.Interop;
 using Mesen.Utilities;
 using System;
@@ -77,6 +78,7 @@ namespace Mesen.Controls
 		private const int BowTile = 0x2A;
 		private const int MagicalKeyTile = 0x2C;
 		private const int KeyTile = 0x2E;
+		private const int SwordBeamTile = 0x30; //Top left part of the sword beam's explosion
 		private const int RupeeTile = 0x32;
 		private const int LinkLeftTile = 0x58;
 		private const int LinkRightTile = 0x0A;
@@ -97,12 +99,24 @@ namespace Mesen.Controls
 		private const int TriforceTile = 0x6E;
 		private const int TileCount = 0x78;
 
-		//Colors of the first 3 sprite palettes (4 bytes each), the first one changes with the rings
-		private byte[] _palette = { 0x0F, 0x29, 0x27, 0x17, 0x0F, 0x02, 0x22, 0x30, 0x0F, 0x16, 0x27, 0x30 };
+		//Colors of the sprite palettes (4 bytes each): the first one changes with the rings, the last one with the dungeon
+		private byte[] _palette = { 0x0F, 0x29, 0x27, 0x17, 0x0F, 0x02, 0x22, 0x30, 0x0F, 0x16, 0x27, 0x30, 0x0F, 0x0F, 0x1C, 0x16 };
 		private byte[] _tiles = new byte[TileCount * 16];
 		private IBrush[][] _colors = Array.Empty<IBrush[]>();
 		private readonly Dictionary<int, NesSprite> _sprites = new();
 		private NesSprite? _link;
+
+		//Background colors of the dungeon
+		private const int DungeonPalette = 0x08;
+		private static readonly int[] DefaultMapColors = { 0x27, 0x17 };
+		private int[] _mapColors = DefaultMapColors;
+		private byte[] _dungeonPalette = new byte[4];
+		private int _dungeonPaletteCount;
+		private double _dungeonBrightness;
+
+		//Sprites flash by using each palette in turn, like in the game
+		private const int FlashInterval = 66;
+		private int _flashPalette;
 
 		private readonly ZeldaDungeonMap _dungeonMap = new();
 		private byte[] _inventory = new byte[InventorySize];
@@ -122,6 +136,10 @@ namespace Mesen.Controls
 			return name.Contains("zelda") && !otherGames.Any(name.Contains);
 		}
 
+		public override bool IsAnimating => Has(Clock);
+
+		private bool IsFullLife => (_inventory[Hearts] & 0x0F) == (_inventory[Hearts] >> 4) && _inventory[PartialHeart] >= 0x80;
+
 		public override bool Update(out bool changed)
 		{
 			changed = false;
@@ -139,6 +157,7 @@ namespace Mesen.Controls
 			}
 
 			changed = UpdateGraphics(zeroPage[GameMode] == PlayMode);
+			changed |= UpdateMapColors(level, zeroPage[GameMode] == PlayMode);
 			changed |= _dungeonMap.Update(level, zeroPage[GameMode] == PlayMode, GetDungeonItems(inventory, level).HasMap);
 			byte[] deaths = new byte[SaveSlotCount];
 			EmuApi.ReadConsoleMemory(MemoryType.NesInternalRam, DeathCount, deaths, SaveSlotCount);
@@ -149,6 +168,11 @@ namespace Mesen.Controls
 			changed |= level != _level || !inventory.AsSpan().SequenceEqual(_inventory);
 			_level = level;
 			_inventory = inventory;
+			if(IsFullLife && Has(Sword)) {
+				//The sword's sparks are always moving
+				_flashPalette = (_flashPalette + 1) % 4;
+				changed = true;
+			}
 			return true;
 		}
 
@@ -173,9 +197,44 @@ namespace Mesen.Controls
 			}
 
 			if(_colors.Length == 0) {
-				_colors = Enumerable.Range(0, 3).Select(i => _palette.Skip(i * 4 + 1).Take(3).Select(c => NesSprite.GetBrush(c)).ToArray()).ToArray();
+				_colors = Enumerable.Range(0, 4).Select(i => _palette.Skip(i * 4 + 1).Take(3).Select(c => NesSprite.GetBrush(c)).ToArray()).ToArray();
 			}
 			return changed;
+		}
+
+		/// <summary>The map uses the colors of the walls of the current dungeon</summary>
+		private bool UpdateMapColors(int level, bool isPlaying)
+		{
+			if(level != _level) {
+				_mapColors = DefaultMapColors;
+				_dungeonBrightness = 0;
+				_dungeonPaletteCount = 0;
+			}
+
+			byte[] palette = new byte[4];
+			if(level == 0 || !isPlaying || !EmuApi.ReadConsoleMemory(MemoryType.NesPaletteRam, DungeonPalette, palette, (uint)palette.Length)) {
+				return false;
+			}
+
+			//Ignore the colors used during transitions
+			_dungeonPaletteCount = palette.AsSpan().SequenceEqual(_dungeonPalette) ? _dungeonPaletteCount + 1 : 0;
+			_dungeonPalette = palette;
+			double brightness = palette.Skip(1).Sum(GetBrightness);
+			if(_dungeonPaletteCount < 5 || brightness <= _dungeonBrightness) {
+				//Dark rooms use darker colors, keep the normal ones
+				return false;
+			}
+
+			_dungeonBrightness = brightness;
+			int[] colors = palette.Skip(1).Select(c => (int)c).OrderBy(c => GetBrightness((byte)c)).ToArray();
+			_mapColors = new[] { colors[1], colors[2] };
+			return true;
+		}
+
+		private static double GetBrightness(byte color)
+		{
+			UInt32 rgb = ConfigManager.Config.Nes.UserPalette[color & 0x3F];
+			return ((rgb >> 16) & 0xFF) * 0.3 + ((rgb >> 8) & 0xFF) * 0.59 + (rgb & 0xFF) * 0.11;
 		}
 
 		/// <summary>Avoids displaying random data if the memory is not used in the same way (e.g: hacks, other games)</summary>
@@ -205,6 +264,9 @@ namespace Mesen.Controls
 			DrawSlot(context, new Rect(36, 170, 72, 72), true);
 			DrawSlot(context, new Rect(132, 170, 72, 72), true);
 			DrawSelectedItem(context, new Rect(40, 174, 64, 64));
+			if(IsFullLife && Has(Sword)) {
+				DrawSwordBeam(context, new Rect(132, 170, 72, 72));
+			}
 			DrawItem(context, new Rect(136, 174, 64, 64), Has(Sword), items[Sword] == 3 ? MagicalSwordTile : SwordTile, items[Sword] - 1);
 
 			DrawText(context, MiniNesText.GameItems, Width / 2, 264, 16, RedBrush);
@@ -290,6 +352,27 @@ namespace Mesen.Controls
 			DrawText(context, count, slot.Center.X, slot.Bottom - 30, 18, WhiteBrush);
 		}
 
+		/// <summary>Link flashes while the clock is active</summary>
+		private IBrush[] GetLinkColors()
+		{
+			return _colors[Has(Clock) ? (int)(Environment.TickCount64 / FlashInterval % 4) : 0];
+		}
+
+		/// <summary>The sword can be thrown when all hearts are full: shows the 4 parts of its explosion around it</summary>
+		private void DrawSwordBeam(DrawingContext context, Rect area)
+		{
+			const double size = 30;
+			NesSprite spark = GetSprite(SwordBeamTile);
+			for(int i = 0; i < 4; i++) {
+				bool right = (i & 1) != 0;
+				bool bottom = (i & 2) != 0;
+				Matrix transform = Matrix.CreateScale(right ? -1 : 1, bottom ? -1 : 1) * Matrix.CreateTranslation(right ? area.Right : area.X, bottom ? area.Bottom : area.Y);
+				using(context.PushTransform(transform)) {
+					spark.Draw(context, new Rect(0, 0, size, size), _colors[_flashPalette]);
+				}
+			}
+		}
+
 		private NesSprite GetLink()
 		{
 			return _link ??= new NesSprite(_tiles, LinkLeftTile * 16, LinkRightTile * 16);
@@ -299,7 +382,7 @@ namespace Mesen.Controls
 		private void DrawStatus(DrawingContext context)
 		{
 			NesSprite link = GetLink();
-			link.Draw(context, new Rect(20, 4, 76, 64), _colors[0]);
+			link.Draw(context, new Rect(20, 4, 76, 64), GetLinkColors());
 			DrawText(context, MiniNesText.GameDeaths, 164, 14, 16, RedBrush);
 			DrawText(context, _deaths.ToString(), 164, 40, 24, WhiteBrush);
 
@@ -345,9 +428,9 @@ namespace Mesen.Controls
 			DrawText(context, _level == 0 ? "HYRULE" : MiniNesText.GameDungeon(_level), Width / 2, y, 16, RedBrush);
 			Rect area = new(12, y + 34, 216, 176);
 			context.DrawRectangle(DisabledBrush, null, area.Inflate(4), 4, 4);
-			_dungeonMap.Draw(context, area, hasMap, hasCompass,
-				cell => GetLink().Draw(context, cell, _colors[0]),
-				cell => GetSprite(TriforceTile).Draw(context, cell, _colors[2])
+			_dungeonMap.Draw(context, area, hasMap, hasCompass, _mapColors,
+				cell => GetLink().Draw(context, cell, GetLinkColors(), true),
+				cell => GetSprite(TriforceTile).Draw(context, cell, _colors[2], true)
 			);
 		}
 
@@ -422,7 +505,7 @@ namespace Mesen.Controls
 		private void DrawItem(DrawingContext context, Rect area, bool enabled, int tile, int palette)
 		{
 			//Items that were not found yet are shown as a dark silhouette
-			GetSprite(tile).Draw(context, area, enabled ? _colors[Math.Clamp(palette, 0, _colors.Length - 1)] : DisabledSpriteColors);
+			GetSprite(tile).Draw(context, area, enabled ? _colors[Math.Clamp(palette, 0, 2)] : DisabledSpriteColors);
 		}
 	}
 }

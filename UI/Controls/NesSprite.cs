@@ -57,7 +57,8 @@ namespace Mesen.Controls
 		public byte this[int x, int y] => _pixels[x, y];
 
 		/// <summary>Draws the sprite at the center of the area. 8x16 and 16x16 sprites have the same scale</summary>
-		public void Draw(DrawingContext context, Rect area, IBrush[] colors)
+		/// <param name="outlined">Adds a black outline, to keep the sprite visible on any background</param>
+		public void Draw(DrawingContext context, Rect area, IBrush[] colors, bool outlined = false)
 		{
 			double height = Math.Min(area.Height / _height, area.Width / (Math.Max(16, _width) * PixelRatio));
 			double width = height * PixelRatio;
@@ -66,6 +67,14 @@ namespace Mesen.Controls
 			//Avoids visible lines between the pixels
 			using DrawingContext.PushedState options = context.PushRenderOptions(new RenderOptions() { EdgeMode = EdgeMode.Aliased });
 			using DrawingContext.PushedState state = context.PushTransform(transform);
+			if(outlined) {
+				DrawPixels(context, 1, _ => Brushes.Black);
+			}
+			DrawPixels(context, 0, color => colors[color - 1]);
+		}
+
+		private void DrawPixels(DrawingContext context, double outline, Func<int, IBrush> getBrush)
+		{
 			for(int y = 0; y < _height; y++) {
 				for(int x = 0; x < _width; x++) {
 					int color = _pixels[x, y];
@@ -74,7 +83,7 @@ namespace Mesen.Controls
 						x++;
 					}
 					if(color != 0) {
-						context.FillRectangle(colors[color - 1], new Rect(start, y, x - start + 1, 1));
+						context.FillRectangle(getBrush(color), new Rect(start, y, x - start + 1, 1).Inflate(outline));
 					}
 				}
 			}
