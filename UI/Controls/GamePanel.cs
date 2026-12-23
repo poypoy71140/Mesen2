@@ -22,6 +22,7 @@ namespace Mesen.Controls
 		protected static readonly IBrush RedBrush = Solid(0xFFD8282E);
 		protected static readonly IBrush SlotBrush = Solid(0xFF17171A);
 		protected static readonly IBrush DisabledBrush = Solid(0xFF303036);
+		private static readonly IBrush CheckmarkBrush = Solid(0xFF43B049);
 
 		private static readonly Typeface PixelFont = new(new FontFamily("avares://Mesen/Assets/Fonts#Press Start 2P"));
 
@@ -41,8 +42,30 @@ namespace Mesen.Controls
 				return new ZeldaPanel();
 			} else if(SmbPanel.IsMatch(romInfo)) {
 				return new SmbPanel();
+			} else if(Smb3Panel.IsMatch(romInfo)) {
+				return new Smb3Panel();
 			}
 			return null;
+		}
+
+		/// <summary>Draws a line of text followed by a checkbox</summary>
+		protected static void DrawCheckRow(DrawingContext context, Rect row, string label, double fontSize, bool isCurrent, bool isChecked)
+		{
+			if(isCurrent) {
+				context.DrawRectangle(RedBrush, null, row, 6, 6);
+			}
+
+			IBrush brush = isCurrent || isChecked ? WhiteBrush : GrayBrush;
+			Rect box = new(row.Right - 48, row.Center.Y - 14, 28, 28);
+			DrawText(context, label, (row.X + box.X) / 2, row.Center.Y - fontSize / 2, fontSize, brush);
+			context.DrawRectangle(brush, null, box, 3, 3);
+			context.DrawRectangle(SlotBrush, null, box.Deflate(3), 1, 1);
+			if(isChecked) {
+				Pen pen = new(CheckmarkBrush, 6, lineCap: PenLineCap.Round);
+				Point middle = new(box.X + 12, box.Bottom - 6);
+				context.DrawLine(pen, new Point(box.X + 5, box.Y + 14), middle);
+				context.DrawLine(pen, middle, new Point(box.Right + 2, box.Y - 1));
+			}
 		}
 
 		protected static IBrush Solid(uint color)

@@ -20,8 +20,6 @@ namespace Mesen.Controls
 		private const int WorldNumber = 0x75F; //0-7
 		private const int OperMode = 0x770; //0 = title/demo, 1 = game, 2 = victory (castles), 3 = game over
 
-		private static readonly IBrush GreenBrush = Solid(0xFF43B049);
-
 		private int _world = -1;
 		private int _level = -1;
 		private int _mode = 0;
@@ -109,27 +107,9 @@ namespace Mesen.Controls
 					bool isCompleted = (CompletedLevels & (1u << (world * 4 + level))) != 0;
 
 					Rect row = new(24, y + 32 + level * 42, Width - 48, 38);
-					if(isCurrent) {
-						context.DrawRectangle(RedBrush, null, row, 6, 6);
-					}
-					DrawText(context, (world + 1) + "-" + (level + 1), row.X + 60, row.Y + 9, 20, isCurrent || isCompleted ? WhiteBrush : GrayBrush);
-
-					Rect box = new(row.Right - 48, row.Y + 5, 28, 28);
-					context.DrawRectangle(isCurrent || isCompleted ? WhiteBrush : GrayBrush, null, box, 3, 3);
-					context.DrawRectangle(SlotBrush, null, box.Deflate(3), 1, 1);
-					if(isCompleted) {
-						DrawCheckmark(context, box);
-					}
+					DrawCheckRow(context, row, (world + 1) + "-" + (level + 1), 20, isCurrent, isCompleted);
 				}
 			}
-		}
-
-		private static void DrawCheckmark(DrawingContext context, Rect box)
-		{
-			Pen pen = new(GreenBrush, 6, lineCap: PenLineCap.Round);
-			Point middle = new(box.X + 12, box.Bottom - 6);
-			context.DrawLine(pen, new Point(box.X + 5, box.Y + 14), middle);
-			context.DrawLine(pen, middle, new Point(box.Right + 2, box.Y - 1));
 		}
 	}
 }

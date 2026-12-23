@@ -6,17 +6,18 @@ using System.Collections.Generic;
 namespace Mesen.Controls
 {
 	/// <summary>
-	/// 12x12 pixel art icons for the panels displayed next to the game.
+	/// Pixel art icons (usually 12x12) for the panels displayed next to the game.
 	/// #: main color, +: second color, o: white
 	/// </summary>
 	public class GamePanelIcon
 	{
-		private const int Size = 12;
-
 		private readonly List<(Rect Area, char Color)> _pixels = new();
 
-		private GamePanelIcon(params string[] rows)
+		private readonly int _size;
+
+		public GamePanelIcon(params string[] rows)
 		{
+			_size = rows.Length;
 			for(int y = 0; y < rows.Length; y++) {
 				for(int x = 0; x < rows[y].Length; x++) {
 					char color = rows[y][x];
@@ -36,10 +37,17 @@ namespace Mesen.Controls
 
 		public void Draw(DrawingContext context, Rect area, IBrush main, IBrush second, IBrush white)
 		{
-			double scale = Math.Min(area.Width, area.Height) / Size;
-			using(context.PushTransform(Matrix.CreateScale(scale, scale) * Matrix.CreateTranslation(area.Center.X - Size * scale / 2, area.Center.Y - Size * scale / 2))) {
+			Draw(context, area, color => color == '#' ? main : (color == '+' ? second : white));
+		}
+
+		public void Draw(DrawingContext context, Rect area, Func<char, IBrush> getBrush)
+		{
+			//Avoids visible lines between the pixels
+			using DrawingContext.PushedState state = context.PushRenderOptions(new RenderOptions() { EdgeMode = EdgeMode.Aliased });
+			double scale = Math.Min(area.Width, area.Height) / _size;
+			using(context.PushTransform(Matrix.CreateScale(scale, scale) * Matrix.CreateTranslation(area.Center.X - _size * scale / 2, area.Center.Y - _size * scale / 2))) {
 				foreach((Rect pixels, char color) in _pixels) {
-					context.FillRectangle(color == '#' ? main : (color == '+' ? second : white), pixels);
+					context.FillRectangle(getBrush(color), pixels);
 				}
 			}
 		}
@@ -312,6 +320,21 @@ namespace Mesen.Controls
 			"...#o++o#...",
 			"....#oo#....",
 			".....##....."
+		);
+
+		public static readonly GamePanelIcon Skull = new(
+			"...######...",
+			"..########..",
+			".##########.",
+			".##########.",
+			".#+++##+++#.",
+			".#+++##+++#.",
+			".#+++##+++#.",
+			".####++####.",
+			"..########..",
+			"...######...",
+			"...#+##+#...",
+			"...#+##+#..."
 		);
 
 		public static readonly GamePanelIcon Map = new(

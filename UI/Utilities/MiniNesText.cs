@@ -34,7 +34,7 @@ namespace Mesen.Utilities
 		public static string DisplayPixelInfo => Get("Perfectly square pixels", "Pixels bien carrés");
 
 		public static string DisplayGameMenu => Get("4:3 + GAME MENU", "4:3 + MENU DU JEU");
-		public static string DisplayGameMenuInfo => Get("Zelda 1, Super Mario Bros. 1", "Zelda 1, Super Mario Bros. 1");
+		public static string DisplayGameMenuInfo => Get("Zelda 1, Mario 1, Mario 3", "Zelda 1, Mario 1, Mario 3");
 		public static string Frame => Get("SIDE FRAME", "CADRE SUR LES CÔTÉS");
 		public static string FrameInfo(bool enabled) => enabled ? Get("Enabled", "Activé") : Get("Disabled", "Désactivé");
 
@@ -62,6 +62,10 @@ namespace Mesen.Utilities
 		public static string GameItems => Get("ITEMS", "OBJETS");
 		public static string GameEquipment => Get("EQUIPMENT", "ÉQUIPEMENT");
 		public static string GameWorld(int number) => Get("WORLD ", "MONDE ") + number;
+		public static string GameWorlds => Get("WORLDS", "MONDES");
+		public static string GameWarpZone => Get("WARP ZONE", "ZONE WARP");
+		public static string GameCompleted(int count) => Get("Completed: ", "Étapes finies : ") + count;
+		public static string GameDeaths => Get("DEATHS", "MORTS");
 		public static string GameDungeon(int number) => Get("DUNGEON ", "DONJON ") + number;
 
 		public static string HomeScreen => Get("Home screen", "Accueil");
