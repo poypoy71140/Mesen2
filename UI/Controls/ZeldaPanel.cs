@@ -89,10 +89,11 @@ namespace Mesen.Controls
 		private IBrush[][] _colors = Array.Empty<IBrush[]>();
 		private readonly Dictionary<int, NesSprite> _sprites = new();
 
+		private readonly ZeldaDungeonMap _dungeonMap = new();
 		private byte[] _inventory = new byte[InventorySize];
 		private int _level;
 
-		public override double Height => 940;
+		public override double Height => 780;
 
 		public static bool IsMatch(RomInfo romInfo)
 		{
@@ -122,6 +123,7 @@ namespace Mesen.Controls
 			}
 
 			changed = UpdateGraphics(zeroPage[GameMode] == PlayMode);
+			changed |= _dungeonMap.Update(level);
 			changed |= level != _level || !inventory.AsSpan().SequenceEqual(_inventory);
 			_level = level;
 			_inventory = inventory;
@@ -173,35 +175,37 @@ namespace Mesen.Controls
 			int selected = items[SelectedItem];
 
 			//Equipped items
-			DrawText(context, "B", 66, 24, 18, WhiteBrush);
-			DrawText(context, "A", 174, 24, 18, WhiteBrush);
-			DrawSlot(context, new Rect(20, 50, 92, 92), true);
-			DrawSlot(context, new Rect(128, 50, 92, 92), true);
-			DrawSelectedItem(context, new Rect(24, 54, 84, 84));
-			DrawItem(context, new Rect(132, 54, 84, 84), Has(Sword), items[Sword] == 3 ? MagicalSwordTile : SwordTile, items[Sword] - 1);
+			DrawText(context, "B", 72, 12, 16, WhiteBrush);
+			DrawText(context, "A", 168, 12, 16, WhiteBrush);
+			DrawSlot(context, new Rect(36, 38, 72, 72), true);
+			DrawSlot(context, new Rect(132, 38, 72, 72), true);
+			DrawSelectedItem(context, new Rect(40, 42, 64, 64));
+			DrawItem(context, new Rect(136, 42, 64, 64), Has(Sword), items[Sword] == 3 ? MagicalSwordTile : SwordTile, items[Sword] - 1);
 
-			DrawText(context, MiniNesText.GameItems, Width / 2, 176, 16, RedBrush);
-			for(int i = 0; i < 10; i++) {
-				Rect slot = GetSlot(i, 210);
+			DrawText(context, MiniNesText.GameItems, Width / 2, 134, 16, RedBrush);
+			for(int i = 0; i < 9; i++) {
+				Rect slot = GetItemSlot(i);
 				DrawSlot(context, slot, i switch {
 					0 => selected == 0 && (Has(WoodenBoomerang) || Has(MagicalBoomerang)),
 					1 => selected == 1 && Has(Bombs),
-					2 or 3 => selected == 2 && Has(Arrows) && Has(Bow),
-					4 => selected == 4 && Has(Candle),
-					5 => selected == 5 && Has(Flute),
-					6 => selected == 6 && Has(Food),
-					7 => selected == 7 && Has(Potion),
-					8 => selected == 8 && Has(Rod),
+					2 => selected == 2 && Has(Arrows) && Has(Bow),
+					3 => selected == 4 && Has(Candle),
+					4 => selected == 5 && Has(Flute),
+					5 => selected == 6 && Has(Food),
+					6 => selected == 7 && Has(Potion),
+					7 => selected == 8 && Has(Rod),
 					_ => selected == 15 && Has(Letter)
 				});
-				DrawItem(context, i, slot.Deflate(8));
+				DrawItem(context, i, slot.Deflate(4));
 			}
 
 			if(Has(Bombs)) {
-				Rect slot = GetSlot(1, 210);
+				Rect slot = GetItemSlot(1);
 				string count = items[Bombs].ToString();
-				DrawText(context, count, slot.Right - 8 - count.Length * 7, slot.Bottom - 22, 14, WhiteBrush);
+				DrawText(context, count, slot.Right - 4 - count.Length * 6, slot.Bottom - 15, 12, WhiteBrush);
 			}
+
+			DrawDungeon(context, 420);
 		}
 
 		public override void DrawRight(DrawingContext context)
@@ -228,7 +232,6 @@ namespace Mesen.Controls
 			}
 
 			DrawTriforce(context, 540);
-			DrawDungeon(context, 766);
 		}
 
 		private void DrawTriforce(DrawingContext context, double y)
@@ -252,18 +255,22 @@ namespace Mesen.Controls
 
 		private void DrawDungeon(DrawingContext context, double y)
 		{
-			DrawText(context, _level == 0 ? "HYRULE" : MiniNesText.GameDungeon(_level), Width / 2, y, 16, RedBrush);
-			if(_level > 0) {
-				int mask = _level < 9 ? 1 << (_level - 1) : 0xFF;
-				bool hasMap = (_inventory[_level < 9 ? Map : Map9] & mask) != 0;
-				bool hasCompass = (_inventory[_level < 9 ? Compass : Compass9] & mask) != 0;
+			int mask = _level is > 0 and < 9 ? 1 << (_level - 1) : 0xFF;
+			bool hasMap = _level > 0 && (_inventory[_level < 9 ? Map : Map9] & mask) != 0;
+			bool hasCompass = _level > 0 && (_inventory[_level < 9 ? Compass : Compass9] & mask) != 0;
 
-				Rect map = GetSlot(0, y + 32);
-				Rect compass = GetSlot(1, y + 32);
+			DrawText(context, _level == 0 ? "HYRULE" : MiniNesText.GameDungeon(_level), Width / 2, y, 16, RedBrush);
+			Rect area = new(12, y + 34, 216, 176);
+			context.DrawRectangle(DisabledBrush, null, area.Inflate(4), 4, 4);
+			_dungeonMap.Draw(context, area, hasMap, hasCompass);
+
+			if(_level > 0) {
+				Rect map = new(36, area.Bottom + 20, 72, 72);
+				Rect compass = new(132, area.Bottom + 20, 72, 72);
 				DrawSlot(context, map, false);
 				DrawSlot(context, compass, false);
-				DrawItem(context, map.Deflate(8), hasMap, LetterTile, 2);
-				DrawItem(context, compass.Deflate(8), hasCompass, CompassTile, 2);
+				DrawItem(context, map.Deflate(4), hasMap, LetterTile, 2);
+				DrawItem(context, compass.Deflate(4), hasCompass, CompassTile, 2);
 			}
 		}
 
@@ -273,12 +280,12 @@ namespace Mesen.Controls
 				0 => Has(WoodenBoomerang) || Has(MagicalBoomerang) ? 0 : null,
 				1 => Has(Bombs) ? 1 : null,
 				2 => Has(Arrows) && Has(Bow) ? 2 : null,
-				4 => Has(Candle) ? 4 : null,
-				5 => Has(Flute) ? 5 : null,
-				6 => Has(Food) ? 6 : null,
-				7 => Has(Potion) ? 7 : null,
-				8 => Has(Rod) ? 8 : null,
-				15 => Has(Letter) ? 9 : null,
+				4 => Has(Candle) ? 3 : null,
+				5 => Has(Flute) ? 4 : null,
+				6 => Has(Food) ? 5 : null,
+				7 => Has(Potion) ? 6 : null,
+				8 => Has(Rod) ? 7 : null,
+				15 => Has(Letter) ? 8 : null,
 				_ => null
 			};
 			if(index != null) {
@@ -291,18 +298,28 @@ namespace Mesen.Controls
 			switch(index) {
 				case 0: DrawItem(context, area, Has(WoodenBoomerang) || Has(MagicalBoomerang), BoomerangTile, Has(MagicalBoomerang) ? 1 : 0); break;
 				case 1: DrawItem(context, area, Has(Bombs), BombTile, 1); break;
-				case 2: DrawItem(context, area, Has(Arrows), ArrowTile, _inventory[Arrows] - 1); break;
-				case 3: DrawItem(context, area, Has(Bow), BowTile, 0); break;
-				case 4: DrawItem(context, area, Has(Candle), CandleTile, _inventory[Candle]); break;
-				case 5: DrawItem(context, area, Has(Flute), FluteTile, 2); break;
-				case 6: DrawItem(context, area, Has(Food), FoodTile, 2); break;
-				case 7: DrawItem(context, area, Has(Potion), PotionTile, _inventory[Potion]); break;
-				case 8: DrawItem(context, area, Has(Rod), RodTile, 1); break;
-				case 9: DrawItem(context, area, Has(Letter), LetterTile, 1); break;
+				case 2:
+					//The arrow and the bow are next to each other, like in the game's menu
+					Avalonia.Vector offset = new(area.Width * 0.2, 0);
+					DrawItem(context, area.Translate(-offset), Has(Arrows), ArrowTile, _inventory[Arrows] - 1);
+					DrawItem(context, area.Translate(offset), Has(Bow), BowTile, 0);
+					break;
+				case 3: DrawItem(context, area, Has(Candle), CandleTile, _inventory[Candle]); break;
+				case 4: DrawItem(context, area, Has(Flute), FluteTile, 2); break;
+				case 5: DrawItem(context, area, Has(Food), FoodTile, 2); break;
+				case 6: DrawItem(context, area, Has(Potion), PotionTile, _inventory[Potion]); break;
+				case 7: DrawItem(context, area, Has(Rod), RodTile, 1); break;
+				case 8: DrawItem(context, area, Has(Letter), LetterTile, 1); break;
 			}
 		}
 
-		/// <summary>Slots are displayed on 2 columns</summary>
+		/// <summary>Items are displayed on 3 columns</summary>
+		private static Rect GetItemSlot(int index)
+		{
+			return new Rect(18 + (index % 3) * 72, 164 + (index / 3) * 80, 60, 66);
+		}
+
+		/// <summary>Equipment is displayed on 2 columns</summary>
 		private static Rect GetSlot(int index, double top)
 		{
 			return new Rect(20 + (index % 2) * 108, top + (index / 2) * 116, 92, 100);
