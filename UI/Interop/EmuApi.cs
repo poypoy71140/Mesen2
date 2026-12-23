@@ -77,6 +77,7 @@ namespace Mesen.Interop
 
 		[DllImport(DllPath)] public static extern TimingInfo GetTimingInfo(CpuType cpuType);
 
+		[DllImport(DllPath)] [return: MarshalAs(UnmanagedType.I1)] public static extern bool GetFrameThumbnail([Out] UInt32[] buffer, UInt32 width, UInt32 height);
 		[DllImport(DllPath)] public static extern double GetAspectRatio();
 		[DllImport(DllPath)] public static extern FrameInfo GetBaseScreenSize();
 		[DllImport(DllPath)] public static extern Int32 GetGameMemorySize(MemoryType type);

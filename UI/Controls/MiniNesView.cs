@@ -66,7 +66,7 @@ namespace Mesen.Controls
 		private static readonly DisplayMode[] DisplayModes = {
 			new(() => MiniNesText.DisplayCrt, () => MiniNesText.DisplayCrtInfo, VideoFilterType.NtscBlargg, VideoAspectRatio.Standard, 20),
 			new(() => MiniNesText.Display43, () => MiniNesText.Display43Info, VideoFilterType.None, VideoAspectRatio.Standard, 0),
-			new(() => MiniNesText.DisplayZoom, () => MiniNesText.DisplayZoomInfo, VideoFilterType.None, VideoAspectRatio.WidescreenZoom, 0),
+			new(() => MiniNesText.DisplayWidescreen, () => MiniNesText.DisplayWidescreenInfo, VideoFilterType.None, VideoAspectRatio.WidescreenZoom, 0),
 			new(() => MiniNesText.DisplayPixel, () => MiniNesText.DisplayPixelInfo, VideoFilterType.None, VideoAspectRatio.NoStretching, 0)
 		};
 

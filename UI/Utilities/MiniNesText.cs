@@ -33,8 +33,8 @@ namespace Mesen.Utilities
 		public static string DisplayPixel => Get("PIXEL PERFECT", "PIXEL PARFAIT");
 		public static string DisplayPixelInfo => Get("Perfectly square pixels", "Pixels bien carrés");
 
-		public static string DisplayZoom => Get("16:9 ZOOM", "16:9 ZOOM");
-		public static string DisplayZoomInfo => Get("Fills the screen, no stretching", "Plein écran sans étirer");
+		public static string DisplayWidescreen => Get("16:9 FULL SCREEN", "16:9 PLEIN ÉCRAN");
+		public static string DisplayWidescreenInfo => Get("Nothing cut, nothing stretched", "Rien de coupé ni d'étiré");
 		public static string Frame => Get("SIDE FRAME", "CADRE SUR LES CÔTÉS");
 		public static string FrameInfo(bool enabled) => enabled ? Get("Enabled", "Activé") : Get("Disabled", "Désactivé");
 

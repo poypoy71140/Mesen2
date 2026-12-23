@@ -2402,7 +2402,7 @@ E
 			<Value ID="PAL">PAL (11:8 PAR)</Value>
 			<Value ID="Standard">Standard (4:3)</Value>
 			<Value ID="Widescreen">Widescreen (16:9)</Value>
-			<Value ID="WidescreenZoom">Widescreen Zoom (16:9, cropped)</Value>
+			<Value ID="WidescreenZoom">Widescreen (16:9, not stretched)</Value>
 			<Value ID="Custom">Custom</Value>
 		</Enum>
 		<Enum ID="FullscreenResolution">

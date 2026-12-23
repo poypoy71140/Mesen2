@@ -167,6 +167,7 @@ void VideoRenderer::UpdateFrame(RenderedFrame& frame)
 	}
 
 	ProcessAviRecording(frame);
+	UpdateThumbnail(frame);
 
 	{
 		auto lock = _frameLock.AcquireSafe();
@@ -178,6 +179,58 @@ void VideoRenderer::UpdateFrame(RenderedFrame& frame)
 		_needRedraw = true;
 		_waitForRender.Signal();
 	}
+}
+
+void VideoRenderer::UpdateThumbnail(RenderedFrame& frame)
+{
+	auto lock = _thumbnailLock.AcquireSafe();
+	if(!_needThumbnail || frame.Width < _thumbnailWidth || frame.Height < _thumbnailHeight) {
+		return;
+	}
+
+	uint32_t* src = (uint32_t*)frame.FrameBuffer;
+	for(uint32_t y = 0; y < _thumbnailHeight; y++) {
+		uint32_t top = y * frame.Height / _thumbnailHeight;
+		uint32_t bottom = (y + 1) * frame.Height / _thumbnailHeight;
+		for(uint32_t x = 0; x < _thumbnailWidth; x++) {
+			uint32_t left = x * frame.Width / _thumbnailWidth;
+			uint32_t right = (x + 1) * frame.Width / _thumbnailWidth;
+
+			uint32_t r = 0, g = 0, b = 0;
+			for(uint32_t i = top; i < bottom; i++) {
+				for(uint32_t j = left; j < right; j++) {
+					uint32_t color = src[i * frame.Width + j];
+					r += (color >> 16) & 0xFF;
+					g += (color >> 8) & 0xFF;
+					b += color & 0xFF;
+				}
+			}
+
+			uint32_t count = (bottom - top) * (right - left);
+			_thumbnail[y * _thumbnailWidth + x] = 0xFF000000 | ((r / count) << 16) | ((g / count) << 8) | (b / count);
+		}
+	}
+	_needThumbnail = false;
+	_thumbnailReady = true;
+}
+
+bool VideoRenderer::GetFrameThumbnail(uint32_t* buffer, uint32_t width, uint32_t height)
+{
+	auto lock = _thumbnailLock.AcquireSafe();
+	if(_thumbnailWidth != width || _thumbnailHeight != height) {
+		_thumbnailWidth = width;
+		_thumbnailHeight = height;
+		_thumbnail.resize(width * height);
+		_thumbnailReady = false;
+	}
+
+	bool ready = _thumbnailReady;
+	if(ready) {
+		memcpy(buffer, _thumbnail.data(), width * height * sizeof(uint32_t));
+	}
+	_thumbnailReady = false;
+	_needThumbnail = true;
+	return ready;
 }
 
 void VideoRenderer::ClearFrame()

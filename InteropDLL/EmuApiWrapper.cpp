@@ -256,6 +256,11 @@ extern "C" {
 		}
 	}
 
+	DllExport bool __stdcall GetFrameThumbnail(uint32_t* buffer, uint32_t width, uint32_t height)
+	{
+		return _emu->GetVideoRenderer() && _emu->GetVideoRenderer()->GetFrameThumbnail(buffer, width, height);
+	}
+
 	DllExport double __stdcall GetAspectRatio()
 	{
 		return _emu->GetSettings()->GetAspectRatio(_emu->GetRegion(), _emu->GetVideoDecoder()->GetBaseFrameInfo(true));

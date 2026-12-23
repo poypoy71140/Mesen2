@@ -204,7 +204,7 @@ namespace Mesen.Config
 		Standard = 4,
 		Widescreen = 5,
 		Custom = 6,
-		WidescreenZoom = 7
+		WidescreenZoom = 7 //Regular aspect ratio, with the sides filled by the UI (name is kept to preserve existing settings)
 	}
 
 	public enum ScreenRotation

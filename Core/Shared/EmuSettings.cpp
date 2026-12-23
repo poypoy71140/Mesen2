@@ -398,53 +398,7 @@ vector<KeyCombination> EmuSettings::GetShortcutSupersets(EmulatorShortcut shortc
 	return _shortcutSupersets[keySetIndex][(uint32_t)shortcut];
 }
 
-bool EmuSettings::IsWidescreenZoomActive()
-{
-	if(_video.AspectRatio != VideoAspectRatio::WidescreenZoom || !_emu->GetConsole()) {
-		return false;
-	}
-
-	//Only crop the picture for consoles that were made for 4:3 TVs
-	switch(_emu->GetRomInfo().Format) {
-		case RomFormat::Spc:
-		case RomFormat::Gbs:
-		case RomFormat::Nsf:
-		case RomFormat::PceHes:
-		case RomFormat::Gb:
-		case RomFormat::GameGear:
-			return false;
-
-		default: break;
-	}
-
-	switch(_emu->GetConsoleType()) {
-		case ConsoleType::Snes:
-		case ConsoleType::Nes:
-		case ConsoleType::PcEngine:
-		case ConsoleType::Sms:
-			return true;
-
-		default:
-			return false;
-	}
-}
-
 OverscanDimensions EmuSettings::GetOverscan()
-{
-	OverscanDimensions overscan = GetConfiguredOverscan();
-	if(IsWidescreenZoomActive()) {
-		//Hide a quarter of the picture's height to turn a 4:3 picture into a 16:9 picture without any stretching
-		//Hide more lines at the bottom, because the top of the screen often contains the score, lives, etc.
-		uint32_t height = 240 - std::min<uint32_t>(overscan.Top + overscan.Bottom, 120);
-		uint32_t hiddenLines = height / 4;
-		uint32_t hiddenTop = hiddenLines * 2 / 5;
-		overscan.Top += hiddenTop;
-		overscan.Bottom += hiddenLines - hiddenTop;
-	}
-	return overscan;
-}
-
-OverscanDimensions EmuSettings::GetConfiguredOverscan()
 {
 	RomFormat romFormat = _emu->GetRomInfo().Format;
 	switch(romFormat) {
@@ -530,11 +484,16 @@ double EmuSettings::GetAspectRatio(ConsoleRegion region, FrameInfo baseFrameSize
 		case VideoAspectRatio::Standard: return 4.0 / 3.0;
 		case VideoAspectRatio::Widescreen: return 16.0 / 9.0;
 		case VideoAspectRatio::WidescreenZoom:
-			if(IsWidescreenZoomActive()) {
-				return 16.0 / 9.0;
+			//The sides are filled by the UI, the game itself keeps the aspect ratio of a 4:3 TV (except for handheld consoles)
+			switch(_emu->GetConsoleType()) {
+				case ConsoleType::Gameboy:
+				case ConsoleType::Gba:
+				case ConsoleType::Ws:
+					return screenAspectRatio;
+
+				default:
+					return _emu->GetRomInfo().Format == RomFormat::GameGear ? screenAspectRatio * (6.0 / 5.0) : 4.0 / 3.0;
 			}
-			//Not supported for this console, use the regular aspect ratio
-			return _emu->GetRomInfo().Format == RomFormat::GameGear ? screenAspectRatio * (6.0 / 5.0) : screenAspectRatio;
 
 		case VideoAspectRatio::Custom: return _video.CustomAspectRatio;
 	}

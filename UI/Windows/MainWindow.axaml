@@ -48,6 +48,7 @@
 			<ContentControl Background="#181818" Content="{Binding RecentGames}" IsVisible="{Binding RecentGames.Visible}" />
 
 			<c:MiniNesFrame Name="GameFrame" />
+			<c:MiniNesSideFill Name="SideFill" />
 
 			<m:NativeRenderer
 				Name="Renderer"
