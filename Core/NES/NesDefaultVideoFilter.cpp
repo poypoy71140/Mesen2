@@ -139,7 +139,7 @@ void NesDefaultVideoFilter::OnBeforeApplyFilter()
 	NesConfig& nesConfig = _emu->GetSettings()->GetNesConfig();
 
 	shared_ptr<IConsole> console = _emu->GetConsole();
-	PpuModel model = ((NesConsole*)console.get())->GetPpu()->GetPpuModel();
+	PpuModel model = console ? ((NesConsole*)console.get())->GetPpu()->GetPpuModel() : PpuModel::Ppu2C02;
 
 	bool optionsChanged = (
 		_ppuModel != model ||

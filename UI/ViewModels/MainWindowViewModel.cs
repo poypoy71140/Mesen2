@@ -35,6 +35,9 @@ namespace Mesen.ViewModels
 		[Reactive] public bool IsNativeRendererVisible { get; set; }
 		[Reactive] public bool IsSoftwareRendererVisible { get; set; }
 
+		/// <summary>Keeps the menu bar visible on the Mini NES home screen (where it is hidden by default)</summary>
+		public bool ShowMenuOnHomeScreen { get; set; }
+
 		public SoftwareRendererViewModel SoftwareRenderer { get; } = new();
 
 		public Configuration Config { get; }
@@ -48,7 +51,7 @@ namespace Mesen.ViewModels
 			RomInfo = new RomInfo();
 			RecentGames = new RecentGamesViewModel();
 
-			IsMenuVisible = !Config.Preferences.AutoHideMenu;
+			IsMenuVisible = !Config.Preferences.IsMenuAutoHidden;
 		}
 
 		public void Init(MainWindow wnd)

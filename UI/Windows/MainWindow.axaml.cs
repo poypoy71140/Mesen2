@@ -198,7 +198,10 @@ namespace Mesen.Windows
 		{
 			string? filename = e.Data.GetFiles()?.FirstOrDefault()?.Path.LocalPath;
 			if(filename != null) {
-				if(File.Exists(filename)) {
+				if(MiniNesLibrary.IsImageFile(filename) && _model.RecentGames.Visible && _model.RecentGames.ShowMiniNes) {
+					//Image dropped on the home screen, use it as the selected game's box art
+					this.FindDescendantOfType<MiniNesView>()?.SetCover(filename);
+				} else if(File.Exists(filename)) {
 					LoadRomHelper.LoadFile(filename);
 					Activate();
 				} else {
@@ -230,7 +233,11 @@ namespace Mesen.Windows
 
 			//Focus on the recent games dialog if it's visible
 			//This also enables keyboard/gamepad navigation on the selection screen without having to click it first
-			this.FindDescendantOfType<StateGrid>()?.Focus();
+			if(_model.RecentGames.ShowMiniNes) {
+				this.FindDescendantOfType<MiniNesView>()?.Focus();
+			} else {
+				this.FindDescendantOfType<StateGrid>()?.Focus();
+			}
 
 			Task.Run(() => {
 				CommandLineHelper cmdLine = new CommandLineHelper(Program.CommandLineArgs, true);
@@ -452,7 +459,7 @@ namespace Mesen.Windows
 			double dpiScale = LayoutHelper.GetLayoutScale(this);
 			FrameInfo baseScreenSize = EmuApi.GetBaseScreenSize();
 			if(WindowState == WindowState.Normal) {
-				double menuHeight = ConfigManager.Config.Preferences.AutoHideMenu ? 0 : _mainMenu.Bounds.Height;
+				double menuHeight = ConfigManager.Config.Preferences.IsMenuAutoHidden ? 0 : _mainMenu.Bounds.Height;
 				double height = ClientSize.Height - menuHeight - _audioPlayer.Bounds.Height;
 				if(baseScreenSize.Width == _prevScreenSize.Height && baseScreenSize.Height == _prevScreenSize.Width) {
 					//Rotation, swap sizes without changing scale
@@ -498,7 +505,7 @@ namespace Mesen.Windows
 				_rendererSize = new Size();
 
 				//When menu is set to auto-hide, don't count its height when calculating the window's final size
-				double menuHeight = ConfigManager.Config.Preferences.AutoHideMenu ? 0 : _mainMenu.Bounds.Height;
+				double menuHeight = ConfigManager.Config.Preferences.IsMenuAutoHidden ? 0 : _mainMenu.Bounds.Height;
 
 				double width = Math.Max(MinWidth, Math.Round(screenSize.Height * aspectRatio * scale) / dpiScale);
 				double height = Math.Max(MinHeight, screenSize.Height * scale / dpiScale);

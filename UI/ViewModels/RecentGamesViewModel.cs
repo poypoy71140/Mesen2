@@ -23,13 +23,29 @@ namespace Mesen.ViewModels
 		[Reactive] public GameScreenMode Mode { get; private set; }
 		[Reactive] public List<RecentGameInfo> GameEntries { get; private set; } = new List<RecentGameInfo>();
 		
+		public MiniNesViewModel MiniNes { get; } = new();
+		[Reactive] public bool ShowMiniNes { get; private set; }
+
 		public RecentGamesViewModel()
 		{
-			Visible = ConfigManager.Config.Preferences.GameSelectionScreenMode != GameSelectionMode.Disabled;
+			Visible = ConfigManager.Config.Preferences.ShowGameSelectionScreen;
+			ShowMiniNes = ConfigManager.Config.Preferences.MiniNesInterface;
 		}
 
 		public void Init(GameScreenMode mode)
 		{
+			if(mode == GameScreenMode.RecentGames && ConfigManager.Config.Preferences.MiniNesInterface) {
+				NeedResume = false;
+				Mode = mode;
+				Title = string.Empty;
+				GameEntries = new List<RecentGameInfo>();
+				ShowMiniNes = true;
+				Visible = true;
+				MiniNes.Refresh();
+				return;
+			}
+			ShowMiniNes = false;
+
 			if(mode == GameScreenMode.RecentGames && ConfigManager.Config.Preferences.GameSelectionScreenMode == GameSelectionMode.Disabled) {
 				Visible = false;
 				GameEntries = new List<RecentGameInfo>();

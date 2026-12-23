@@ -160,8 +160,12 @@ namespace Mesen.Utilities
 			PixelPoint mousePos = new PixelPoint(mouseState.XPosition, mouseState.YPosition);
 
 			bool inExclusiveFullscreen = _wnd.WindowState == WindowState.FullScreen && ConfigManager.Config.Video.UseExclusiveFullscreen;
-			bool autoHideMenu = _wnd.WindowState == WindowState.FullScreen || ConfigManager.Config.Preferences.AutoHideMenu;
-			if(inExclusiveFullscreen) {
+			bool autoHideMenu = _wnd.WindowState == WindowState.FullScreen || ConfigManager.Config.Preferences.IsMenuAutoHidden;
+			RecentGamesViewModel recentGames = MainWindowViewModel.Instance.RecentGames;
+			if(recentGames.Visible && recentGames.ShowMiniNes) {
+				//The home screen has its own menu, only show the menu bar when requested
+				MainWindowViewModel.Instance.IsMenuVisible = MainWindowViewModel.Instance.ShowMenuOnHomeScreen || _mainMenu.MainMenu.IsOpen;
+			} else if(inExclusiveFullscreen) {
 				MainWindowViewModel.Instance.IsMenuVisible = false;
 			} else if(autoHideMenu) {
 				if(_mainMenu.MainMenu.IsOpen) {

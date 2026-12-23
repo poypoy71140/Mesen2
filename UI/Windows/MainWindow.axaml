@@ -26,7 +26,12 @@
 			<v:AudioPlayerView />
 		</DataTemplate>
 		<DataTemplate DataType="{x:Type vm:RecentGamesViewModel}">
-			<c:StateGrid IsVisible="{Binding Visible}" Entries="{Binding GameEntries}" Title="{Binding Title}" Mode="{Binding Mode}" />
+			<Panel>
+				<Panel IsVisible="{Binding ShowMiniNes}">
+					<c:MiniNesView DataContext="{Binding MiniNes}" />
+				</Panel>
+				<c:StateGrid IsVisible="{Binding !ShowMiniNes}" Entries="{Binding GameEntries}" Title="{Binding Title}" Mode="{Binding Mode}" />
+			</Panel>
 		</DataTemplate>
 	</Window.DataTemplates>
 	

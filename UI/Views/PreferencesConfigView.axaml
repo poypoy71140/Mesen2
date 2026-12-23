@@ -193,7 +193,8 @@
 					</c:OptionSection>
 
 					<c:OptionSection Header="{l:Translate lblMiscSettings}">
-						<StackPanel Orientation="Horizontal" Margin="0 0 0 5">
+						<CheckBox Content="{l:Translate chkMiniNesInterface}" IsChecked="{Binding Config.MiniNesInterface}" />
+						<StackPanel Orientation="Horizontal" Margin="0 0 0 5" IsEnabled="{Binding !Config.MiniNesInterface}">
 							<TextBlock Text="{l:Translate lblGameSelectionScreen}" />
 							<c:EnumComboBox SelectedItem="{Binding Config.GameSelectionScreenMode}" MinWidth="250" />
 						</StackPanel>

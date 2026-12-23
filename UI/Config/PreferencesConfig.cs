@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json.Serialization;
 using System.Threading.Tasks;
 using ReactiveUI.Fody.Helpers;
 using Avalonia.Styling;
@@ -69,6 +70,15 @@ namespace Mesen.Config
 		[Reactive] public bool DisableOsd { get; set; } = false;
 		[Reactive] public HudDisplaySize HudSize { get; set; } = HudDisplaySize.Fixed;
 		[Reactive] public GameSelectionMode GameSelectionScreenMode { get; set; } = GameSelectionMode.ResumeState;
+
+		[Reactive] public bool MiniNesInterface { get; set; } = true;
+		[Reactive] public MiniNesLanguage MiniNesLanguage { get; set; } = MiniNesLanguage.Auto;
+		[Reactive] public bool MiniNesSortByDate { get; set; } = false;
+		public bool MiniNesShortcutInitialized { get; set; } = false;
+
+		//The Mini NES interface always uses a home screen and only shows the menu bar on demand
+		[JsonIgnore] public bool ShowGameSelectionScreen => MiniNesInterface || GameSelectionScreenMode != GameSelectionMode.Disabled;
+		[JsonIgnore] public bool IsMenuAutoHidden => MiniNesInterface || AutoHideMenu;
 
 		[Reactive] public FontAntialiasing FontAntialiasing { get; set; } = FontAntialiasing.SubPixelAntialias;
 		[Reactive] public FontConfig MesenFont { get; set; } = new FontConfig() { FontFamily = "Microsoft Sans Serif", FontSize = 11 };
@@ -165,6 +175,33 @@ namespace Mesen.Config
 					AddShortcut(new ShortcutKeyInfo { Shortcut = value });
 				}
 			}
+
+			InitializeMiniNesShortcut();
+		}
+
+		private void InitializeMiniNesShortcut()
+		{
+			//Assign keys to "Power Off" (returns to the home screen), unless the user already configured it
+			if(!MiniNesInterface || MiniNesShortcutInitialized) {
+				return;
+			}
+			MiniNesShortcutInitialized = true;
+
+			ShortcutKeyInfo? shortcut = ShortcutKeys.Find(s => s.Shortcut == EmulatorShortcut.PowerOff);
+			if(shortcut == null || !shortcut.KeyCombination.IsEmpty || !shortcut.KeyCombination2.IsEmpty) {
+				return;
+			}
+
+			UInt16 home = InputApi.GetKeyCode("Home");
+			if(home != 0 && !ShortcutKeys.Exists(s => s.KeyCombination.Key1 == home || s.KeyCombination2.Key1 == home)) {
+				shortcut.KeyCombination = new KeyCombination() { Key1 = home };
+			}
+
+			UInt16 select = InputApi.GetKeyCode(OperatingSystem.IsWindows() ? "Pad1 Back" : "Pad1 Select");
+			UInt16 start = InputApi.GetKeyCode("Pad1 Start");
+			if(select != 0 && start != 0) {
+				shortcut.KeyCombination2 = new KeyCombination() { Key1 = select, Key2 = start };
+			}
 		}
 
 		public void UpdateFileAssociations()
@@ -244,7 +281,7 @@ namespace Mesen.Config
 				PauseOnMovieEnd = PauseOnMovieEnd,
 				ShowMovieIcons = ShowMovieIcons,
 				ShowTurboRewindIcons = ShowTurboRewindIcons,
-				DisableGameSelectionScreen = GameSelectionScreenMode == GameSelectionMode.Disabled,
+				DisableGameSelectionScreen = !ShowGameSelectionScreen,
 				HudSize = HudSize,
 				SaveFolderOverride = OverrideSaveDataFolder ? SaveDataFolder : "",
 				SaveStateFolderOverride = OverrideSaveStateFolder ? SaveStateFolder : "",
@@ -273,6 +310,13 @@ namespace Mesen.Config
 		Disabled,
 		ResumeState,
 		PowerOn
+	}
+
+	public enum MiniNesLanguage
+	{
+		Auto,
+		English,
+		French
 	}
 
 	public enum HudDisplaySize

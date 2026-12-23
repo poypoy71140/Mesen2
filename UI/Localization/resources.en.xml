@@ -746,6 +746,7 @@
 			<Control ID="chkShowFullPathInRecents">Show full file path in recent file list</Control>
 			<Control ID="chkShowFrameCounter">Show frame counter</Control>
 			<Control ID="chkShowGameTimer">Show game timer</Control>
+			<Control ID="chkMiniNesInterface">Use the Mini NES interface (home screen with box art)</Control>
 			<Control ID="chkSpeedrunMode">Speedrun mode (automatic timer with splits)</Control>
 			<Control ID="chkShowLagCounter">Show lag counter</Control>
 			<Control ID="btnResetLagCounter">Reset lag counter</Control>
@@ -3553,6 +3554,7 @@ E
 			<Value ID="QuarterSpeed">Quarter (25%)</Value>
 			<Value ID="ShowFps">Show FPS</Value>
 			<Value ID="SpeedrunMode">Speedrun Mode</Value>
+			<Value ID="MiniNesInterface">Mini NES Interface</Value>
 
 			<Value ID="VideoScale">Video Size</Value>
 			<Value ID="AspectRatio">Aspect Ratio</Value>
