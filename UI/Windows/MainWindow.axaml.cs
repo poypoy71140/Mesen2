@@ -6,6 +6,7 @@ using Avalonia.Markup.Xaml;
 using Avalonia.Threading;
 using Mesen.ViewModels;
 using Mesen.Config;
+using Mesen.Config.Shortcuts;
 using System;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
@@ -338,6 +339,10 @@ namespace Mesen.Windows
 							_model.RecentGames.Visible = false;
 							if(IsKeyboardFocusWithin || IsActive || ApplicationHelper.GetActiveOrMainWindow() == this) {
 								this.GetControl<Panel>("RendererPanel").Focus();
+							}
+
+							if(ConfigManager.Config.Preferences.MiniNesInterface) {
+								ShowHomeScreenShortcut();
 							}
 
 							DispatcherTimer.RunOnce(() => {
@@ -732,6 +737,14 @@ namespace Mesen.Windows
 				ConfigApi.SetEmulationFlag(EmulationFlags.InBackground, !IsActive);
 				InputApi.ResetKeyState();
 			}
+		}
+
+		private void ShowHomeScreenShortcut()
+		{
+			//Remind the user how to go back to the home screen
+			KeyCombination? keys = ConfigManager.Config.Preferences.ShortcutKeys.Find(s => s.Shortcut == EmulatorShortcut.PowerOff)?.KeyCombination;
+			string? keyName = keys == null || keys.IsEmpty ? null : keys.ToString();
+			EmuApi.DisplayMessage(MiniNesText.HomeScreen, MiniNesText.HomeScreenInfo(keyName));
 		}
 
 		private void timerUpdateBackgroundFlag(object? sender, EventArgs e)

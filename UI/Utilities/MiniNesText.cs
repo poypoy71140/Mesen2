@@ -1,4 +1,5 @@
 using Mesen.Config;
+using Mesen.Controls;
 using System.Globalization;
 
 namespace Mesen.Utilities
@@ -38,6 +39,28 @@ namespace Mesen.Utilities
 		public static string FrameInfo(bool enabled) => enabled ? Get("Enabled", "Activé") : Get("Disabled", "Désactivé");
 
 		public static string Covers(int done, int total) => Get("Box art ", "Jaquettes ") + done + "/" + total;
+
+		public static string Gamepad => Get("GAMEPAD", "MANETTE");
+		public static string GamepadPlayer(int player) => Get("PLAYER ", "JOUEUR ") + player;
+		public static string GamepadPress => Get("Press this button:", "Appuie sur ce bouton :");
+		public static string GamepadStep(MiniNesGamepadSetup setup) => setup.Step switch {
+			GamepadSetupStep.Up => Get("UP", "HAUT"),
+			GamepadSetupStep.Down => Get("DOWN", "BAS"),
+			GamepadSetupStep.Left => Get("LEFT", "GAUCHE"),
+			GamepadSetupStep.Right => Get("RIGHT", "DROITE"),
+			GamepadSetupStep.Home when setup.HasExtraButtons => Get("HOME", "ACCUEIL"),
+			GamepadSetupStep.Home => Get("HOME (L OR R)", "ACCUEIL (L OU R)"),
+			_ => setup.Step.ToString().ToUpperInvariant()
+		};
+		public static string GamepadSkipInfo => Get("No such button? Press A", "Pas de bouton ? Appuie sur A");
+		public static string GamepadHomeInfo => Get("To leave a game. Press A to skip", "Pour quitter un jeu. A = passer");
+		public static string GamepadAlreadyUsed => Get("This button is already used", "Ce bouton est déjà pris");
+		public static string GamepadReady(int player) => Get("Player " + player + " gamepad ready", "Manette du joueur " + player + " prête");
+		public static string Cancel => Get("Cancel", "Annuler");
+		public static string Skip => Get("Skip", "Passer");
+
+		public static string HomeScreen => Get("Home screen", "Accueil");
+		public static string HomeScreenInfo(string? key) => "Select + Start" + (key == null ? "" : Get(" or ", " ou ") + key);
 
 		public static string Play => Get("Play", "Jouer");
 		public static string Select => Get("Select", "Choisir");

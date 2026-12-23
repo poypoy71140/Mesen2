@@ -76,6 +76,7 @@ namespace Mesen.Config
 		[Reactive] public bool MiniNesFrame { get; set; } = true;
 		[Reactive] public bool MiniNesDownloadCovers { get; set; } = true;
 		[Reactive] public bool MiniNesSortByDate { get; set; } = false;
+		public List<UInt16> MiniNesHomeButtons { get; set; } = new();
 		public bool MiniNesShortcutInitialized { get; set; } = false;
 
 		//The Mini NES interface always uses a home screen and only shows the menu bar on demand
@@ -206,6 +207,50 @@ namespace Mesen.Config
 			}
 		}
 
+		/// <summary>
+		/// Returns the gamepad buttons (Select+Start, or the button selected by the user) that return to the home screen.
+		/// Keyboard keys are ignored because they can be used for something else on another console.
+		/// </summary>
+		private List<KeyCombination> GetHomeScreenCombinations()
+		{
+			const UInt16 firstGamepadKey = 0x1000;
+			List<KeyCombination> result = new();
+
+			void Add(UInt16 select, UInt16 start)
+			{
+				if(select < firstGamepadKey || start < firstGamepadKey || select == start) {
+					return;
+				}
+
+				bool IsSame(KeyCombination c) => c.Key3 == 0 && ((c.Key1 == select && c.Key2 == start) || (c.Key1 == start && c.Key2 == select));
+				if(!result.Exists(IsSame) && !ShortcutKeys.Exists(s => IsSame(s.KeyCombination) || IsSame(s.KeyCombination2))) {
+					result.Add(new KeyCombination() { Key1 = select, Key2 = start });
+				}
+			}
+
+			//Use the buttons selected by the user first
+			Configuration cfg = ConfigManager.Config;
+			ControllerConfig[] controllers = { cfg.Nes.Port1, cfg.Nes.Port2, cfg.Snes.Port1, cfg.Gameboy.Controller, cfg.Gba.Controller, cfg.PcEngine.Port1 };
+			foreach(ControllerConfig controller in controllers) {
+				foreach(KeyMapping mapping in new KeyMapping[] { controller.Mapping1, controller.Mapping2, controller.Mapping3, controller.Mapping4 }) {
+					Add(mapping.Select, mapping.Start);
+				}
+			}
+
+			foreach(UInt16 key in MiniNesHomeButtons) {
+				result.Add(new KeyCombination() { Key1 = key });
+			}
+
+			//Then add the usual select/start buttons, in case they aren't mapped
+			for(int i = 1; i <= 4; i++) {
+				Add(InputApi.GetKeyCode($"Pad{i} {(OperatingSystem.IsWindows() ? "Back" : "Select")}"), InputApi.GetKeyCode($"Pad{i} Start"));
+				if(OperatingSystem.IsWindows()) {
+					Add(InputApi.GetKeyCode($"Joy{i} But9"), InputApi.GetKeyCode($"Joy{i} But10"));
+				}
+			}
+			return result;
+		}
+
 		public void UpdateFileAssociations()
 		{
 			FileAssociationHelper.UpdateFileAssociations();
@@ -267,6 +312,11 @@ namespace Mesen.Config
 				}
 				if(!shortcutInfo.KeyCombination2.IsEmpty) {
 					shortcutKeys.Add(new InteropShortcutKeyInfo(shortcutInfo.Shortcut, shortcutInfo.KeyCombination2.ToInterop()));
+				}
+			}
+			if(MiniNesInterface) {
+				foreach(KeyCombination keys in GetHomeScreenCombinations()) {
+					shortcutKeys.Add(new InteropShortcutKeyInfo(EmulatorShortcut.PowerOff, keys.ToInterop()));
 				}
 			}
 			ConfigApi.SetShortcutKeys(shortcutKeys.ToArray(), (UInt32)shortcutKeys.Count);

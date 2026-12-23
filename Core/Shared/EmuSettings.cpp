@@ -340,25 +340,23 @@ DebugConfig& EmuSettings::GetDebugConfig()
 
 void EmuSettings::ClearShortcutKeys()
 {
-	_emulatorKeys[0].clear();
-	_emulatorKeys[1].clear();
-	_emulatorKeys[2].clear();
-	_shortcutSupersets[0].clear();
-	_shortcutSupersets[1].clear();
-	_shortcutSupersets[2].clear();
+	for(int i = 0; i <= ShortcutKeySetCount; i++) {
+		_emulatorKeys[i].clear();
+		_shortcutSupersets[i].clear();
+	}
 
 	//Add Alt-F4 as a fake shortcut to prevent Alt-F4 from triggering Alt or F4 key bindings. (e.g load save state 4)
 	KeyCombination keyComb;
 	keyComb.Key1 = KeyManager::GetKeyCode("Left Alt");
 	keyComb.Key2 = KeyManager::GetKeyCode("F4");
-	SetShortcutKey(EmulatorShortcut::Exit, keyComb, 2);
+	SetShortcutKey(EmulatorShortcut::Exit, keyComb, ShortcutKeySetCount);
 }
 
 void EmuSettings::SetShortcutKey(EmulatorShortcut shortcut, KeyCombination keyCombination, int keySetIndex)
 {
 	_emulatorKeys[keySetIndex][(uint32_t)shortcut] = keyCombination;
 
-	for(int i = 0; i < 3; i++) {
+	for(int i = 0; i <= ShortcutKeySetCount; i++) {
 		for(std::pair<const uint32_t, KeyCombination> &kvp : _emulatorKeys[i]) {
 			if(keyCombination.IsSubsetOf(kvp.second)) {
 				_shortcutSupersets[keySetIndex][(uint32_t)shortcut].push_back(kvp.second);
@@ -375,10 +373,11 @@ void EmuSettings::SetShortcutKeys(vector<ShortcutKeyInfo> shortcuts)
 	ClearShortcutKeys();
 
 	for(ShortcutKeyInfo &shortcut : shortcuts) {
-		if(_emulatorKeys[0][(uint32_t)shortcut.Shortcut].GetKeys().empty()) {
-			SetShortcutKey(shortcut.Shortcut, shortcut.Keys, 0);
-		} else {
-			SetShortcutKey(shortcut.Shortcut, shortcut.Keys, 1);
+		for(int i = 0; i < ShortcutKeySetCount; i++) {
+			if(_emulatorKeys[i].find((uint32_t)shortcut.Shortcut) == _emulatorKeys[i].end()) {
+				SetShortcutKey(shortcut.Shortcut, shortcut.Keys, i);
+				break;
+			}
 		}
 	}
 }

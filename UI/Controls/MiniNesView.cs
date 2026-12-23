@@ -36,7 +36,8 @@ namespace Mesen.Controls
 			Menu,
 			Games,
 			SuspendPoints,
-			Display
+			Display,
+			Gamepad
 		}
 
 		private record MenuEntry(Geometry Icon, Func<string> Label, Action Action);
@@ -73,6 +74,8 @@ namespace Mesen.Controls
 		private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(16) };
 		private readonly Stopwatch _clock = Stopwatch.StartNew();
 		private readonly MiniNesInput _input = new();
+		private MiniNesGamepadSetup? _gamepadSetup;
+		private bool _hadFocus = false;
 		private readonly MiniNesImageCache _images;
 		private readonly Dictionary<(string, double, IBrush), FormattedText> _textCache = new();
 
@@ -118,6 +121,7 @@ namespace Mesen.Controls
 
 			_menu = new() {
 				new(MiniNesIcons.Display, () => MiniNesText.Display, OpenDisplayMenu),
+				new(MiniNesIcons.Gamepad, () => MiniNesText.Gamepad, () => OpenGamepadSetup(1)),
 				new(MiniNesIcons.Options, () => MiniNesText.Options, OpenOptions),
 				new(MiniNesIcons.Language, () => MiniNesText.Language, ToggleLanguage),
 				new(MiniNesIcons.Folder, () => MiniNesText.GameFolder, () => _model?.SelectGameFolder()),
@@ -198,6 +202,8 @@ namespace Mesen.Controls
 				//Home screen was just opened
 				_wasVisible = true;
 				_zone = Zone.Games;
+				_gamepadSetup = null;
+				_hadFocus = false;
 				_panelPosition = 0;
 				_input.Reset();
 				if(TopLevel.GetTopLevel(this) is Window { IsActive: true }) {
@@ -209,14 +215,30 @@ namespace Mesen.Controls
 			UpdateAnimations();
 
 			if(!IsKeyboardFocusWithin) {
+				_hadFocus = false;
 				_pendingLaunch = null;
 				_input.Reset();
+				return;
+			}
+
+			if(!_hadFocus) {
+				_hadFocus = true;
+				MiniNesGamepadSetup.DetectGamepads();
+			}
+
+			if(_gamepadSetup != null) {
+				UpdateGamepadSetup(_gamepadSetup);
 				return;
 			}
 
 			foreach(MiniNesButton button in _input.Update()) {
 				ProcessButton(button);
 				InvalidateVisual();
+			}
+
+			if(_input.HasNewGamepad && _pendingLaunch == null) {
+				OpenGamepadSetup(_input.NewGamepadPlayer);
+				return;
 			}
 
 			if(_pendingLaunch != null && !_input.IsAnyKeyPressed) {
@@ -488,6 +510,36 @@ namespace Mesen.Controls
 			ShowMessage(mode.Name());
 		}
 
+		private void OpenGamepadSetup(int player)
+		{
+			_gamepadSetup = new MiniNesGamepadSetup(player);
+			_zone = Zone.Gamepad;
+			InvalidateVisual();
+		}
+
+		private void UpdateGamepadSetup(MiniNesGamepadSetup setup)
+		{
+			if(setup.Update()) {
+				InvalidateVisual();
+			}
+
+			if(setup.Step == GamepadSetupStep.Done) {
+				setup.Save();
+				ShowMessage(MiniNesText.GamepadReady(setup.Player));
+				CloseGamepadSetup();
+			} else if(setup.IsCancelled) {
+				CloseGamepadSetup();
+			}
+		}
+
+		private void CloseGamepadSetup()
+		{
+			_gamepadSetup = null;
+			_zone = Zone.Games;
+			_input.Reset();
+			InvalidateVisual();
+		}
+
 		private void OpenOptions()
 		{
 			if(ApplicationHelper.GetMainWindow() is MainWindow wnd) {
@@ -601,6 +653,8 @@ namespace Mesen.Controls
 
 				if(_zone == Zone.Display) {
 					DrawDisplayMenu(context);
+				} else if(_gamepadSetup != null) {
+					DrawGamepadSetup(context, _gamepadSetup);
 				}
 				if(_message.Length > 0) {
 					DrawMessage(context);
@@ -854,6 +908,10 @@ namespace Mesen.Controls
 			double top = _height - BottomBarHeight;
 			context.FillRectangle(DarkBrush, new Rect(0, top, _width, BottomBarHeight));
 
+			if(_zone == Zone.Gamepad) {
+				return; //The popup shows its own buttons
+			}
+
 			List<(string Button, string Label, MiniNesButton Action)> hints = new();
 			switch(_zone) {
 				case Zone.Menu:
@@ -959,6 +1017,77 @@ namespace Mesen.Controls
 				int index = i;
 				AddClickArea(item, () => ApplyDisplayMode(index));
 			}
+		}
+
+		private void DrawGamepadSetup(DrawingContext context, MiniNesGamepadSetup setup)
+		{
+			Rect screen = new(0, 0, _width, _height);
+			context.FillRectangle(OverlayBrush, screen);
+			AddClickArea(screen, () => { });
+
+			Rect box = new(_width / 2 - 300, _height / 2 - 240, 600, 480);
+			context.DrawRectangle(BodyBrush, null, box, 8, 8);
+			DrawCenteredText(context, MiniNesText.Gamepad, box.Center.X, box.Y + 24, 18, RedBrush);
+
+			for(int i = 1; i <= 2; i++) {
+				int player = i;
+				DrawPopupButton(context, MiniNesText.GamepadPlayer(i), new Rect(box.Center.X + (i == 1 ? -190 : 10), box.Y + 58, 180, 34), setup.Player == i, () => setup.Player = player);
+			}
+
+			//Gamepad, with the requested button in red
+			Rect pad = new(box.X + 80, box.Y + 112, box.Width - 160, 176);
+			context.DrawRectangle(BodyShadeBrush, null, pad, 6, 6);
+			context.DrawRectangle(DarkBrush, null, pad.Deflate(new Thickness(12, 26, 12, 12)), 4, 4);
+
+			IBrush GetBrush(GamepadSetupStep step) => setup.Step == step ? RedBrush : BandBrush;
+			void DrawKey(GamepadSetupStep step, Rect area) => context.DrawRectangle(GetBrush(step), null, area, 3, 3);
+
+			Point cross = new(pad.X + 84, pad.Center.Y + 8);
+			context.FillRectangle(BandBrush, new Rect(cross.X - 14, cross.Y - 14, 28, 28));
+			DrawKey(GamepadSetupStep.Up, new Rect(cross.X - 14, cross.Y - 44, 28, 30));
+			DrawKey(GamepadSetupStep.Down, new Rect(cross.X - 14, cross.Y + 14, 28, 30));
+			DrawKey(GamepadSetupStep.Left, new Rect(cross.X - 44, cross.Y - 14, 30, 28));
+			DrawKey(GamepadSetupStep.Right, new Rect(cross.X + 14, cross.Y - 14, 30, 28));
+
+			DrawKey(GamepadSetupStep.Select, new Rect(pad.X + 160, cross.Y + 8, 44, 16));
+			DrawKey(GamepadSetupStep.Start, new Rect(pad.X + 216, cross.Y + 8, 44, 16));
+			context.DrawEllipse(GetBrush(GamepadSetupStep.B), null, new Point(pad.X + 318, cross.Y + 10), 26, 26);
+			context.DrawEllipse(GetBrush(GamepadSetupStep.A), null, new Point(pad.X + 382, cross.Y + 10), 26, 26);
+			DrawCenteredText(context, "B", pad.X + 318, cross.Y + 4, 14, WhiteBrush);
+			DrawCenteredText(context, "A", pad.X + 382, cross.Y + 4, 14, WhiteBrush);
+
+			if(setup.HasExtraButtons || setup.Step == GamepadSetupStep.X) {
+				context.DrawEllipse(GetBrush(GamepadSetupStep.Y), null, new Point(pad.X + 318, cross.Y - 38), 18, 18);
+				context.DrawEllipse(GetBrush(GamepadSetupStep.X), null, new Point(pad.X + 382, cross.Y - 38), 18, 18);
+				DrawCenteredText(context, "Y", pad.X + 318, cross.Y - 43, 12, WhiteBrush);
+				DrawCenteredText(context, "X", pad.X + 382, cross.Y - 43, 12, WhiteBrush);
+			}
+
+			//Shoulder buttons (these can be used for the home screen if the console doesn't need them)
+			bool useShoulderButtons = setup.Step == GamepadSetupStep.Home && !setup.HasExtraButtons;
+			DrawKey(useShoulderButtons ? GamepadSetupStep.Home : GamepadSetupStep.L, new Rect(pad.X + 40, pad.Y + 7, 70, 13));
+			DrawKey(useShoulderButtons ? GamepadSetupStep.Home : GamepadSetupStep.R, new Rect(pad.Right - 110, pad.Y + 7, 70, 13));
+
+			DrawCenteredText(context, MiniNesText.GamepadPress, box.Center.X, box.Y + 310, 13, DarkBrush);
+			DrawCenteredText(context, MiniNesText.GamepadStep(setup), box.Center.X, box.Y + 338, 24, RedBrush);
+
+			string info = setup.Error;
+			if(info.Length == 0 && setup.CanSkip) {
+				info = setup.Step == GamepadSetupStep.Home ? MiniNesText.GamepadHomeInfo : MiniNesText.GamepadSkipInfo;
+			}
+			DrawCenteredText(context, info, box.Center.X, box.Y + 380, 12, DarkBrush);
+
+			DrawPopupButton(context, MiniNesText.Cancel, new Rect(box.Center.X + (setup.CanSkip ? -190 : -90), box.Y + 418, 180, 38), false, CloseGamepadSetup);
+			if(setup.CanSkip) {
+				DrawPopupButton(context, MiniNesText.Skip, new Rect(box.Center.X + 10, box.Y + 418, 180, 38), false, setup.Skip);
+			}
+		}
+
+		private void DrawPopupButton(DrawingContext context, string label, Rect area, bool selected, Action action)
+		{
+			context.DrawRectangle(selected ? RedBrush : WhiteBrush, null, area, 6, 6);
+			DrawCenteredText(context, label, area.Center.X, area.Center.Y - 6, 12, selected ? WhiteBrush : DarkBrush);
+			AddClickArea(area, action);
 		}
 
 		private void DrawMessage(DrawingContext context)

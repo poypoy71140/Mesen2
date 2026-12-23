@@ -357,7 +357,7 @@ void ShortcutKeyHandler::ProcessKeys()
 
 	if(!noChange) {
 		//Only run this if the keys have changed
-		for(int i = 0; i < 2; i++) {
+		for(int i = 0; i < EmuSettings::ShortcutKeySetCount; i++) {
 			_keysDown[i].clear();
 			_keySetIndex = i;
 			CheckMappedKeys();

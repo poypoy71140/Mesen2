@@ -30,6 +30,16 @@ namespace Mesen.Controls
 		private long _nextRepeat;
 		private bool _waitForRelease = true;
 
+		//Gamepads that were already offered to the user, and gamepads used by player 1
+		private readonly HashSet<int> _ignoredGamepads = new();
+		private readonly HashSet<int> _activeGamepads = new();
+
+		/// <summary>True when a button was pressed on a gamepad that is not configured yet</summary>
+		public bool HasNewGamepad { get; private set; }
+
+		/// <summary>Player that will most likely use the new gamepad</summary>
+		public int NewGamepadPlayer => _activeGamepads.Count > 0 ? 2 : 1;
+
 		public bool IsAnyKeyPressed => _pressedKeys.Count > 0;
 
 		/// <summary>Ignores all input until every button is released</summary>
@@ -43,6 +53,7 @@ namespace Mesen.Controls
 		{
 			List<MiniNesButton> actions = new();
 			List<UInt16> keys = InputApi.GetPressedKeys();
+			HasNewGamepad = false;
 
 			if(_waitForRelease) {
 				_waitForRelease = keys.Count > 0;
@@ -54,7 +65,16 @@ namespace Mesen.Controls
 			if(keys.Count > 0 && keys.Exists(k => !_pressedKeys.Contains(k))) {
 				Dictionary<UInt16, MiniNesButton> mappings = GetMappings();
 				foreach(UInt16 key in keys) {
-					if(!_pressedKeys.Contains(key) && mappings.TryGetValue(key, out MiniNesButton button)) {
+					if(_pressedKeys.Contains(key)) {
+						continue;
+					}
+
+					bool isMapped = mappings.TryGetValue(key, out MiniNesButton button);
+					if(MiniNesGamepadSetup.IsGamepadKey(key)) {
+						CheckGamepad(key, isMapped);
+					}
+
+					if(isMapped) {
 						actions.Add(button);
 						_heldButton = button is MiniNesButton.Left or MiniNesButton.Right ? button : null;
 						_nextRepeat = RepeatDelay;
@@ -72,6 +92,17 @@ namespace Mesen.Controls
 			_pressedKeys.Clear();
 			_pressedKeys.UnionWith(keys);
 			return actions;
+		}
+
+		private void CheckGamepad(UInt16 key, bool isMapped)
+		{
+			int device = MiniNesGamepadSetup.GetDevice(key);
+			int player = MiniNesGamepadSetup.GetPlayer(device);
+			if(player == 1) {
+				_activeGamepads.Add(device);
+			} else if(player == 0 && !isMapped && MiniNesGamepadSetup.IsButton(key) && _ignoredGamepads.Add(device)) {
+				HasNewGamepad = true;
+			}
 		}
 
 		private static Dictionary<UInt16, MiniNesButton> GetMappings()
