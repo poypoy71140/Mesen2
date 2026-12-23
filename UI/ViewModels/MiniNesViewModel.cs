@@ -6,6 +6,7 @@ using ReactiveUI.Fody.Helpers;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace Mesen.ViewModels
@@ -16,6 +17,11 @@ namespace Mesen.ViewModels
 
 		[Reactive] public List<MiniNesGame> Games { get; private set; } = new();
 		[Reactive] public bool IsLoading { get; private set; } = true;
+
+		[Reactive] public string DownloadStatus { get; private set; } = "";
+
+		private readonly MiniNesCoverDownloader _downloader = new();
+		private CancellationTokenSource? _downloadCancel;
 
 		/// <summary>Name of the game that should be selected when the list of games is updated</summary>
 		public string? SelectedGame { get; set; }
@@ -39,8 +45,43 @@ namespace Mesen.ViewModels
 						SelectedGame ??= games.Where(g => g.SessionFile != null).MaxBy(g => g.LastPlayed)?.Name;
 						IsLoading = false;
 						Games = Sort(games);
+						DownloadCovers();
 					}
 				});
+			});
+		}
+
+		private async void DownloadCovers()
+		{
+			_downloadCancel?.Cancel();
+			DownloadStatus = "";
+			if(!ConfigManager.Config.Preferences.MiniNesDownloadCovers) {
+				return;
+			}
+
+			CancellationTokenSource cancel = new();
+			_downloadCancel = cancel;
+
+			List<MiniNesGame> games = Games.ToList();
+			List<MiniNesGame> missing = await Task.Run(() => games.Where(MiniNesCoverDownloader.NeedsDownload).ToList());
+			if(missing.Count == 0 || cancel.IsCancellationRequested) {
+				return;
+			}
+
+			int done = 0;
+			DownloadStatus = MiniNesText.Covers(done, missing.Count);
+			await Task.Run(() => _downloader.Run(missing, (game, file) => Dispatcher.UIThread.Post(() => {
+				//Don't replace an image that was selected by the user in the meantime
+				game.CoverFile ??= file;
+				if(!cancel.IsCancellationRequested) {
+					DownloadStatus = MiniNesText.Covers(++done, missing.Count);
+				}
+			}), cancel.Token));
+
+			Dispatcher.UIThread.Post(() => {
+				if(!cancel.IsCancellationRequested) {
+					DownloadStatus = "";
+				}
 			});
 		}
 

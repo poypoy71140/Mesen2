@@ -50,6 +50,7 @@ namespace Mesen.Windows
 
 		private Panel _rendererPanel;
 		private NativeRenderer _renderer;
+		private MiniNesFrame _gameFrame;
 		private SoftwareRendererView _softwareRenderer;
 		private Size _rendererSize;
 		private bool _usesSoftwareRenderer;
@@ -103,6 +104,7 @@ namespace Mesen.Windows
 			_rendererPanel.LayoutUpdated += RendererPanel_LayoutUpdated;
 
 			_renderer = this.GetControl<NativeRenderer>("Renderer");
+			_gameFrame = this.GetControl<MiniNesFrame>("GameFrame");
 			_softwareRenderer = this.GetControl<SoftwareRendererView>("SoftwareRenderer");
 			_audioPlayer = this.GetControl<ContentControl>("AudioPlayer");
 			_mainMenu = this.GetControl<MainMenuView>("MainMenu");
@@ -558,6 +560,9 @@ namespace Mesen.Windows
 			_renderer.Height = height;
 			_model.SoftwareRenderer.Width = width;
 			_model.SoftwareRenderer.Height = height;
+
+			bool showFrame = !_model.RecentGames.Visible && (WindowState is WindowState.FullScreen or WindowState.Maximized);
+			_gameFrame.Update(new Size(width, height), showFrame);
 		}
 
 		private void OnWindowStateChanged()

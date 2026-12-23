@@ -404,6 +404,7 @@ namespace Mesen.ViewModels
 						GetAspectRatioMenuItem(VideoAspectRatio.PAL),
 						GetAspectRatioMenuItem(VideoAspectRatio.Standard),
 						GetAspectRatioMenuItem(VideoAspectRatio.Widescreen),
+						GetAspectRatioMenuItem(VideoAspectRatio.WidescreenZoom),
 						new ContextMenuSeparator(),
 						GetAspectRatioMenuItem(VideoAspectRatio.Custom),
 					}

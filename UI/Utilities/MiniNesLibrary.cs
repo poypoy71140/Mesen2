@@ -140,7 +140,8 @@ namespace Mesen.Utilities
 			string[] folders = {
 				CoverFolder,
 				Path.Combine(game.RomPath.Folder, "Covers"),
-				game.RomPath.Folder
+				game.RomPath.Folder,
+				MiniNesCoverDownloader.AutoCoverFolder
 			};
 
 			foreach(string folder in folders) {

@@ -747,6 +747,8 @@
 			<Control ID="chkShowFrameCounter">Show frame counter</Control>
 			<Control ID="chkShowGameTimer">Show game timer</Control>
 			<Control ID="chkMiniNesInterface">Use the Mini NES interface (home screen with box art)</Control>
+			<Control ID="chkMiniNesFrame">Show a decorative frame on the sides of the game when maximized or in fullscreen</Control>
+			<Control ID="chkMiniNesDownloadCovers">Automatically download missing box art (from GitHub)</Control>
 			<Control ID="chkSpeedrunMode">Speedrun mode (automatic timer with splits)</Control>
 			<Control ID="chkShowLagCounter">Show lag counter</Control>
 			<Control ID="btnResetLagCounter">Reset lag counter</Control>
@@ -2400,6 +2402,7 @@ E
 			<Value ID="PAL">PAL (11:8 PAR)</Value>
 			<Value ID="Standard">Standard (4:3)</Value>
 			<Value ID="Widescreen">Widescreen (16:9)</Value>
+			<Value ID="WidescreenZoom">Widescreen Zoom (16:9, cropped)</Value>
 			<Value ID="Custom">Custom</Value>
 		</Enum>
 		<Enum ID="FullscreenResolution">

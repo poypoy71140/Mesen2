@@ -65,6 +65,7 @@ namespace Mesen.Controls
 		private static readonly DisplayMode[] DisplayModes = {
 			new(() => MiniNesText.DisplayCrt, () => MiniNesText.DisplayCrtInfo, VideoFilterType.NtscBlargg, VideoAspectRatio.Standard, 20),
 			new(() => MiniNesText.Display43, () => MiniNesText.Display43Info, VideoFilterType.None, VideoAspectRatio.Standard, 0),
+			new(() => MiniNesText.DisplayZoom, () => MiniNesText.DisplayZoomInfo, VideoFilterType.None, VideoAspectRatio.WidescreenZoom, 0),
 			new(() => MiniNesText.DisplayPixel, () => MiniNesText.DisplayPixelInfo, VideoFilterType.None, VideoAspectRatio.NoStretching, 0)
 		};
 
@@ -340,8 +341,8 @@ namespace Mesen.Controls
 		private void ProcessDisplayButton(MiniNesButton button)
 		{
 			switch(button) {
-				case MiniNesButton.Up: _displayIndex = (_displayIndex + DisplayModes.Length - 1) % DisplayModes.Length; break;
-				case MiniNesButton.Down: _displayIndex = (_displayIndex + 1) % DisplayModes.Length; break;
+				case MiniNesButton.Up: _displayIndex = (_displayIndex + DisplayModes.Length) % (DisplayModes.Length + 1); break;
+				case MiniNesButton.Down: _displayIndex = (_displayIndex + 1) % (DisplayModes.Length + 1); break;
 				case MiniNesButton.B: _zone = Zone.Menu; break;
 				case MiniNesButton.A: ApplyDisplayMode(_displayIndex); break;
 			}
@@ -465,6 +466,15 @@ namespace Mesen.Controls
 
 		private void ApplyDisplayMode(int index)
 		{
+			if(index == DisplayModes.Length) {
+				//Last option: turn the frame on/off
+				ConfigManager.Config.Preferences.MiniNesFrame = !ConfigManager.Config.Preferences.MiniNesFrame;
+				ConfigManager.Config.Save();
+				_displayIndex = index;
+				InvalidateVisual();
+				return;
+			}
+
 			DisplayMode mode = DisplayModes[index];
 			VideoConfig cfg = ConfigManager.Config.Video;
 			cfg.VideoFilter = mode.Filter;
@@ -786,6 +796,8 @@ namespace Mesen.Controls
 			}
 
 			DrawText(context, (_gameIndex + 1) + "/" + _games.Count, 28, y + itemHeight + 8, 10, DarkBrush);
+			string status = _model!.DownloadStatus;
+			DrawText(context, status, _width - 28 - status.Length * 10, y + itemHeight + 8, 10, DarkBrush);
 		}
 
 		private void DrawSuspendPoints(DrawingContext context)
@@ -917,26 +929,32 @@ namespace Mesen.Controls
 			context.FillRectangle(OverlayBrush, screen);
 			AddClickArea(screen, () => _zone = Zone.Menu);
 
-			Rect box = new(_width / 2 - 260, _height / 2 - 190, 520, 350);
+			Rect box = new(_width / 2 - 260, _height / 2 - 225, 520, 460);
 			context.DrawRectangle(BodyBrush, null, box, 8, 8);
 			AddClickArea(box, () => { });
 			DrawCenteredText(context, MiniNesText.Display, box.Center.X, box.Y + 24, 18, RedBrush);
 
 			int activeMode = GetActiveDisplayMode();
-			for(int i = 0; i < DisplayModes.Length; i++) {
-				Rect item = new(box.X + 24, box.Y + 64 + i * 90, box.Width - 48, 78);
+			for(int i = 0; i <= DisplayModes.Length; i++) {
+				bool isFrameOption = i == DisplayModes.Length;
+				bool frameEnabled = ConfigManager.Config.Preferences.MiniNesFrame;
+				string name = isFrameOption ? MiniNesText.Frame : DisplayModes[i].Name();
+				string info = isFrameOption ? MiniNesText.FrameInfo(frameEnabled) : DisplayModes[i].Info();
+				bool enabled = isFrameOption ? frameEnabled : i == activeMode;
+
+				Rect item = new(box.X + 24, box.Y + 58 + i * 76 + (isFrameOption ? 12 : 0), box.Width - 48, 66);
 				bool selected = i == _displayIndex;
 				context.DrawRectangle(selected ? RedBrush : WhiteBrush, null, item, 6, 6);
 
-				//Current mode
+				//Filled when the option is active
 				Rect mark = new(item.X + 20, item.Center.Y - 9, 18, 18);
 				context.FillRectangle(selected ? WhiteBrush : DarkBrush, mark);
-				if(i != activeMode) {
+				if(!enabled) {
 					context.FillRectangle(selected ? RedBrush : WhiteBrush, mark.Deflate(4));
 				}
 
-				DrawText(context, DisplayModes[i].Name(), item.X + 58, item.Y + 20, 15, selected ? WhiteBrush : DarkBrush);
-				DrawText(context, DisplayModes[i].Info(), item.X + 58, item.Y + 48, 11, selected ? WhiteBrush : BandBrush);
+				DrawText(context, name, item.X + 58, item.Y + 15, 15, selected ? WhiteBrush : DarkBrush);
+				DrawText(context, info, item.X + 58, item.Y + 41, 11, selected ? WhiteBrush : BandBrush);
 
 				int index = i;
 				AddClickArea(item, () => ApplyDisplayMode(index));

@@ -47,6 +47,8 @@
 		<Panel Name="RendererPanel" Background="Black" Focusable="True">
 			<ContentControl Background="#181818" Content="{Binding RecentGames}" IsVisible="{Binding RecentGames.Visible}" />
 
+			<c:MiniNesFrame Name="GameFrame" />
+
 			<m:NativeRenderer
 				Name="Renderer"
 				HorizontalAlignment="Center"

@@ -68,7 +68,8 @@ enum class VideoAspectRatio
 	PAL = 3,
 	Standard = 4,
 	Widescreen = 5,
-	Custom = 6
+	Custom = 6,
+	WidescreenZoom = 7
 };
 
 enum class NtscBisqwitFilterScale

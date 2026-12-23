@@ -73,6 +73,8 @@ namespace Mesen.Config
 
 		[Reactive] public bool MiniNesInterface { get; set; } = true;
 		[Reactive] public MiniNesLanguage MiniNesLanguage { get; set; } = MiniNesLanguage.Auto;
+		[Reactive] public bool MiniNesFrame { get; set; } = true;
+		[Reactive] public bool MiniNesDownloadCovers { get; set; } = true;
 		[Reactive] public bool MiniNesSortByDate { get; set; } = false;
 		public bool MiniNesShortcutInitialized { get; set; } = false;
 
