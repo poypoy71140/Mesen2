@@ -3,6 +3,7 @@ using Avalonia.Media;
 using Mesen.Interop;
 using Mesen.Utilities;
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 
@@ -17,6 +18,8 @@ namespace Mesen.Controls
 		//Zero page
 		private const int Level = 0x10; //0 = overworld, 1-9 = dungeons
 		private const int GameMode = 0x12; //0 = title, 1 = file selection, 14 = name registration, 15 = elimination mode
+
+		private const int PlayMode = 5;
 
 		//Inventory (relative to InventoryStart)
 		private const int InventoryStart = 0x656;
@@ -49,14 +52,42 @@ namespace Mesen.Controls
 		private const int MaxBombs = 0x67C - InventoryStart;
 		private const int InventorySize = 0x67D - InventoryStart;
 
-		private static readonly IBrush BrownBrush = Solid(0xFFB8702C);
-		private static readonly IBrush DarkBrownBrush = Solid(0xFF7E4A1C);
-		private static readonly IBrush BlueBrush = Solid(0xFF4F7FF0);
-		private static readonly IBrush LightBlueBrush = Solid(0xFFA9C4FF);
-		private static readonly IBrush GreenBrush = Solid(0xFF3FA34D);
 		private static readonly IBrush GoldBrush = Solid(0xFFF0B030);
-		private static readonly IBrush OrangeBrush = Solid(0xFFF07820);
 		private static readonly IBrush DisabledDetailBrush = Solid(0xFF26262B);
+
+		private static readonly IBrush[] DisabledSpriteColors = { DisabledBrush, DisabledDetailBrush, Solid(0xFF3C3C44) };
+
+		//Sprites used by the game, their number is the tile's index in the first half of the video memory
+		//Tiles: https://computerarcheology.com/NES/Zelda/Bank2.html
+		//Palettes: https://datacrystal.tcrf.net/wiki/The_Legend_of_Zelda/Items_palette_assignments
+		private const int SwordTile = 0x20;
+		private const int MagicalSwordTile = 0x48;
+		private const int FoodTile = 0x22;
+		private const int FluteTile = 0x24;
+		private const int CandleTile = 0x26;
+		private const int ArrowTile = 0x28;
+		private const int BowTile = 0x2A;
+		private const int MagicalKeyTile = 0x2C;
+		private const int BombTile = 0x34;
+		private const int BoomerangTile = 0x36;
+		private const int PotionTile = 0x40;
+		private const int BookTile = 0x42;
+		private const int RingTile = 0x46;
+		private const int RodTile = 0x4A;
+		private const int LetterTile = 0x4C; //Also used for the map
+		private const int BraceletTile = 0x4E;
+		private const int ShieldTile = 0x56;
+		private const int CompassTile = 0x6A;
+		private const int RaftTile = 0x6C;
+		private const int LadderTile = 0x76;
+		private const int FirstWideTile = 0x62; //The next sprites only contain the left half of the picture
+		private const int TileCount = 0x78;
+
+		//Colors of the first 3 sprite palettes (4 bytes each), the first one changes with the rings
+		private byte[] _palette = { 0x0F, 0x29, 0x27, 0x17, 0x0F, 0x02, 0x22, 0x30, 0x0F, 0x16, 0x27, 0x30 };
+		private byte[] _tiles = new byte[TileCount * 16];
+		private IBrush[][] _colors = Array.Empty<IBrush[]>();
+		private readonly Dictionary<int, NesSprite> _sprites = new();
 
 		private byte[] _inventory = new byte[InventorySize];
 		private int _level;
@@ -90,10 +121,36 @@ namespace Mesen.Controls
 				return false;
 			}
 
-			changed = level != _level || !inventory.AsSpan().SequenceEqual(_inventory);
+			changed = UpdateGraphics(zeroPage[GameMode] == PlayMode);
+			changed |= level != _level || !inventory.AsSpan().SequenceEqual(_inventory);
 			_level = level;
 			_inventory = inventory;
 			return true;
+		}
+
+		/// <summary>Reads the pictures and colors of the items from the video memory</summary>
+		private bool UpdateGraphics(bool isPlaying)
+		{
+			bool changed = false;
+			byte[] tiles = new byte[_tiles.Length];
+			if(EmuApi.ReadConsoleMemory(MemoryType.NesChrRam, 0, tiles, (uint)tiles.Length) && !tiles.AsSpan().SequenceEqual(_tiles)) {
+				_tiles = tiles;
+				_sprites.Clear();
+				changed = true;
+			}
+
+			//Colors can be different during transitions
+			byte[] palette = new byte[_palette.Length];
+			if(isPlaying && EmuApi.ReadConsoleMemory(MemoryType.NesPaletteRam, 0x10, palette, (uint)palette.Length) && !palette.AsSpan().SequenceEqual(_palette)) {
+				_palette = palette;
+				_colors = Array.Empty<IBrush[]>();
+				changed = true;
+			}
+
+			if(_colors.Length == 0) {
+				_colors = Enumerable.Range(0, 3).Select(i => _palette.Skip(i * 4 + 1).Take(3).Select(c => NesSprite.GetBrush(c)).ToArray()).ToArray();
+			}
+			return changed;
 		}
 
 		/// <summary>Avoids displaying random data if the memory is not used in the same way (e.g: hacks, other games)</summary>
@@ -120,8 +177,8 @@ namespace Mesen.Controls
 			DrawText(context, "A", 174, 24, 18, WhiteBrush);
 			DrawSlot(context, new Rect(20, 50, 92, 92), true);
 			DrawSlot(context, new Rect(128, 50, 92, 92), true);
-			DrawSelectedItem(context, new Rect(32, 62, 68, 68));
-			DrawIcon(context, GamePanelIcon.Sword, new Rect(140, 62, 68, 68), Has(Sword), items[Sword] switch { 1 => BrownBrush, 2 => LightBlueBrush, _ => RedBrush }, items[Sword] == 1 ? DarkBrownBrush : GoldBrush);
+			DrawSelectedItem(context, new Rect(24, 54, 84, 84));
+			DrawItem(context, new Rect(132, 54, 84, 84), Has(Sword), items[Sword] == 3 ? MagicalSwordTile : SwordTile, items[Sword] - 1);
 
 			DrawText(context, MiniNesText.GameItems, Width / 2, 176, 16, RedBrush);
 			for(int i = 0; i < 10; i++) {
@@ -137,7 +194,7 @@ namespace Mesen.Controls
 					8 => selected == 8 && Has(Rod),
 					_ => selected == 15 && Has(Letter)
 				});
-				DrawItem(context, i, slot.Deflate(16));
+				DrawItem(context, i, slot.Deflate(8));
 			}
 
 			if(Has(Bombs)) {
@@ -152,14 +209,14 @@ namespace Mesen.Controls
 			byte[] items = _inventory;
 
 			DrawText(context, MiniNesText.GameEquipment, Width / 2, 28, 16, RedBrush);
-			(GamePanelIcon Icon, bool Enabled, IBrush Main, IBrush Second)[] equipment = {
-				(GamePanelIcon.Raft, Has(Raft), BrownBrush, DarkBrownBrush),
-				(GamePanelIcon.Book, Has(Book), RedBrush, GoldBrush),
-				(GamePanelIcon.Ring, Has(Ring), items[Ring] == 1 ? BlueBrush : RedBrush, GoldBrush),
-				(GamePanelIcon.Ladder, Has(Ladder), BrownBrush, BrownBrush),
-				(GamePanelIcon.Key, Has(MagicalKey), GoldBrush, GoldBrush),
-				(GamePanelIcon.Bracelet, Has(Bracelet), RedBrush, OrangeBrush),
-				(GamePanelIcon.Shield, Has(MagicalShield), BrownBrush, RedBrush)
+			(int Item, int Tile, int Palette)[] equipment = {
+				(Raft, RaftTile, 0),
+				(Book, BookTile, 2),
+				(Ring, RingTile, items[Ring]),
+				(Ladder, LadderTile, 0),
+				(MagicalKey, MagicalKeyTile, 2),
+				(Bracelet, BraceletTile, 2),
+				(MagicalShield, ShieldTile, 0)
 			};
 			for(int i = 0; i < equipment.Length; i++) {
 				Rect slot = GetSlot(i, 62);
@@ -167,7 +224,7 @@ namespace Mesen.Controls
 					slot = slot.WithX((Width - slot.Width) / 2);
 				}
 				DrawSlot(context, slot, false);
-				DrawIcon(context, equipment[i].Icon, slot.Deflate(16), equipment[i].Enabled, equipment[i].Main, equipment[i].Second);
+				DrawItem(context, slot.Deflate(8), Has(equipment[i].Item), equipment[i].Tile, equipment[i].Palette);
 			}
 
 			DrawTriforce(context, 540);
@@ -205,8 +262,8 @@ namespace Mesen.Controls
 				Rect compass = GetSlot(1, y + 32);
 				DrawSlot(context, map, false);
 				DrawSlot(context, compass, false);
-				DrawIcon(context, GamePanelIcon.Map, map.Deflate(16), hasMap, OrangeBrush, DarkBrownBrush);
-				DrawIcon(context, GamePanelIcon.Compass, compass.Deflate(16), hasCompass, BlueBrush, RedBrush);
+				DrawItem(context, map.Deflate(8), hasMap, LetterTile, 2);
+				DrawItem(context, compass.Deflate(8), hasCompass, CompassTile, 2);
 			}
 		}
 
@@ -232,16 +289,16 @@ namespace Mesen.Controls
 		private void DrawItem(DrawingContext context, int index, Rect area)
 		{
 			switch(index) {
-				case 0: DrawIcon(context, GamePanelIcon.Boomerang, area, Has(WoodenBoomerang) || Has(MagicalBoomerang), Has(MagicalBoomerang) ? BlueBrush : BrownBrush, BrownBrush); break;
-				case 1: DrawIcon(context, GamePanelIcon.Bomb, area, Has(Bombs), BlueBrush, OrangeBrush); break;
-				case 2: DrawIcon(context, GamePanelIcon.Arrow, area, Has(Arrows), _inventory[Arrows] == 2 ? LightBlueBrush : GreenBrush, BrownBrush); break;
-				case 3: DrawIcon(context, GamePanelIcon.Bow, area, Has(Bow), BrownBrush, GreenBrush); break;
-				case 4: DrawIcon(context, GamePanelIcon.Candle, area, Has(Candle), _inventory[Candle] == 2 ? RedBrush : BlueBrush, OrangeBrush); break;
-				case 5: DrawIcon(context, GamePanelIcon.Flute, area, Has(Flute), BrownBrush, DarkBrownBrush); break;
-				case 6: DrawIcon(context, GamePanelIcon.Food, area, Has(Food), OrangeBrush, OrangeBrush); break;
-				case 7: DrawIcon(context, GamePanelIcon.Potion, area, Has(Potion), _inventory[Potion] == 2 ? RedBrush : BlueBrush, BrownBrush); break;
-				case 8: DrawIcon(context, GamePanelIcon.Rod, area, Has(Rod), BlueBrush, LightBlueBrush); break;
-				case 9: DrawIcon(context, GamePanelIcon.Letter, area, Has(Letter), BlueBrush, BlueBrush); break;
+				case 0: DrawItem(context, area, Has(WoodenBoomerang) || Has(MagicalBoomerang), BoomerangTile, Has(MagicalBoomerang) ? 1 : 0); break;
+				case 1: DrawItem(context, area, Has(Bombs), BombTile, 1); break;
+				case 2: DrawItem(context, area, Has(Arrows), ArrowTile, _inventory[Arrows] - 1); break;
+				case 3: DrawItem(context, area, Has(Bow), BowTile, 0); break;
+				case 4: DrawItem(context, area, Has(Candle), CandleTile, _inventory[Candle]); break;
+				case 5: DrawItem(context, area, Has(Flute), FluteTile, 2); break;
+				case 6: DrawItem(context, area, Has(Food), FoodTile, 2); break;
+				case 7: DrawItem(context, area, Has(Potion), PotionTile, _inventory[Potion]); break;
+				case 8: DrawItem(context, area, Has(Rod), RodTile, 1); break;
+				case 9: DrawItem(context, area, Has(Letter), LetterTile, 1); break;
 			}
 		}
 
@@ -257,10 +314,14 @@ namespace Mesen.Controls
 			context.DrawRectangle(SlotBrush, null, area, 5, 5);
 		}
 
-		private static void DrawIcon(DrawingContext context, GamePanelIcon icon, Rect area, bool enabled, IBrush main, IBrush second)
+		private void DrawItem(DrawingContext context, Rect area, bool enabled, int tile, int palette)
 		{
+			if(!_sprites.TryGetValue(tile, out NesSprite? sprite)) {
+				_sprites[tile] = sprite = new NesSprite(_tiles, tile * 16, tile >= FirstWideTile);
+			}
+
 			//Items that were not found yet are shown as a dark silhouette
-			icon.Draw(context, area, enabled ? main : DisabledBrush, enabled ? second : DisabledDetailBrush, enabled ? WhiteBrush : DisabledDetailBrush);
+			sprite.Draw(context, area, enabled ? _colors[Math.Clamp(palette, 0, _colors.Length - 1)] : DisabledSpriteColors);
 		}
 	}
 }

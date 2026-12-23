@@ -32,6 +32,9 @@ namespace Mesen.Controls
 		/// <summary>Reads the game's memory. Returns false when the panels can't be displayed (e.g: title screen)</summary>
 		public abstract bool Update(out bool changed);
 
+		/// <summary>Panels are redrawn more often during animations</summary>
+		public virtual bool IsAnimating => false;
+
 		public abstract void DrawLeft(DrawingContext context);
 		public abstract void DrawRight(DrawingContext context);
 
@@ -89,7 +92,11 @@ namespace Mesen.Controls
 		private static readonly IBrush BackBrush = new SolidColorBrush(0xFF26262A).ToImmutable();
 		private static readonly IBrush BorderBrush = new SolidColorBrush(0xFF9C1218).ToImmutable();
 
-		private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(100) };
+		private const int UpdateInterval = 100;
+		private const int AnimationFrames = 3; //Per update
+
+		private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(UpdateInterval) };
+		private int _animationFrame;
 		private GamePanelContent? _content;
 		private string _romPath = "";
 		private Size _gameSize;
@@ -104,7 +111,7 @@ namespace Mesen.Controls
 		{
 			ClipToBounds = true;
 			IsHitTestVisible = false;
-			_timer.Tick += (s, e) => UpdateContent();
+			_timer.Tick += (s, e) => OnTick();
 		}
 
 		public void Update(RomInfo romInfo, Size gameSize, bool visible)
@@ -130,6 +137,25 @@ namespace Mesen.Controls
 		{
 			base.OnDetachedFromVisualTree(e);
 			_timer.Stop();
+		}
+
+		private void OnTick()
+		{
+			if(_content!.IsAnimating) {
+				InvalidateVisual();
+				_animationFrame = (_animationFrame + 1) % AnimationFrames;
+			} else {
+				_animationFrame = 0;
+			}
+
+			if(_animationFrame == 0) {
+				UpdateContent();
+			}
+
+			TimeSpan interval = TimeSpan.FromMilliseconds(_content.IsAnimating ? UpdateInterval / AnimationFrames : UpdateInterval);
+			if(_timer.Interval != interval) {
+				_timer.Interval = interval;
+			}
 		}
 
 		private void UpdateContent()

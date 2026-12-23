@@ -6,6 +6,7 @@ using Mesen.Config;
 using Mesen.Interop;
 using Mesen.Utilities;
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Numerics;
@@ -27,6 +28,7 @@ namespace Mesen.Controls
 
 		private const int FrameWidth = 256;
 		private const int FrameHeight = 240;
+		private const int RecentMapCount = 25;
 
 		//Part of the picture that contains the map (without the status bar)
 		private const int MapTop = 24;
@@ -38,6 +40,13 @@ namespace Mesen.Controls
 		private static readonly IBrush BlackBrush = Solid(0xFF101012);
 		private static readonly IBrush MouthBrush = Solid(0xFF8C1A1A);
 
+		//Identifies the sprite used when the player loses a life, to find it in the rom's graphics
+		private const UInt64 DeathSpriteHash = 0x4E802EA70446D7AE;
+		private static readonly TimeSpan DeathAnimationLength = TimeSpan.FromSeconds(2.2);
+
+		private static readonly IBrush SkyBrush = Solid(0xFFB5EBF2);
+		private static readonly IBrush OutlineBrush = Solid(0xFF000000);
+
 		private readonly byte[] _ram = new byte[0x800];
 		private readonly byte[] _completion = new byte[0x80];
 		private readonly int[] _lives = { -1, -1 };
@@ -47,9 +56,16 @@ namespace Mesen.Controls
 		private int _world = -1;
 		private int _completedCount;
 		private int _mapPollCount;
+		private readonly List<(UInt32[] Frame, int VisiblePixels)> _recentMaps = new();
+		private NesSprite? _deathSprite;
+		private int[] _deathColors = new int[2]; //Color numbers used for the clothes and the skin
+		private bool _deathSpriteLoaded;
+		private readonly DateTime[] _lastDeath = new DateTime[2];
 		private bool _wasTitleScreen;
 
 		public override double Height => 940;
+
+		public override bool IsAnimating => _lastDeath.Any(time => DateTime.UtcNow - time < DeathAnimationLength);
 
 		public static bool IsMatch(RomInfo romInfo)
 		{
@@ -73,6 +89,11 @@ namespace Mesen.Controls
 			if(!EmuApi.ReadConsoleMemory(MemoryType.NesWorkRam, MapCompletion, _completion, (uint)_completion.Length) &&
 				!EmuApi.ReadConsoleMemory(MemoryType.NesSaveRam, MapCompletion, _completion, (uint)_completion.Length)) {
 				return false;
+			}
+
+			if(!_deathSpriteLoaded) {
+				_deathSpriteLoaded = true;
+				LoadDeathSprite();
 			}
 
 			int world = _ram[World];
@@ -106,10 +127,12 @@ namespace Mesen.Controls
 			} else {
 				if(LostLife(_lives[0], lives[0])) {
 					cfg.MiniNesSmb3MarioDeaths++;
+					_lastDeath[0] = DateTime.UtcNow;
 					changed = true;
 				}
 				if(LostLife(_lives[1], lives[1])) {
 					cfg.MiniNesSmb3LuigiDeaths++;
+					_lastDeath[1] = DateTime.UtcNow;
 					changed = true;
 				}
 				if(_world >= 0 && _world < 7 && world == _world + 1) {
@@ -132,11 +155,57 @@ namespace Mesen.Controls
 			return previous >= 0 && (current == previous - 1 || (previous == 0 && current == 0xFF));
 		}
 
+		/// <summary>Finds the sprite in the rom, the picture itself is not included in Mesen</summary>
+		private void LoadDeathSprite()
+		{
+			byte[] chr = new byte[EmuApi.GetGameMemorySize(MemoryType.NesChrRom)];
+			if(chr.Length == 0 || !EmuApi.ReadConsoleMemory(MemoryType.NesChrRom, 0, chr, (uint)chr.Length)) {
+				return;
+			}
+
+			for(int offset = 0; offset + NesSprite.TileSize <= chr.Length; offset += NesSprite.TileSize) {
+				foreach(bool flipped in new[] { false, true }) {
+					NesSprite sprite = new(chr, offset, true, flipped);
+					for(int clothes = 1; clothes <= 3; clothes++) {
+						for(int skin = 1; skin <= 3; skin++) {
+							if(clothes != skin && GetHash(sprite, clothes, skin) == DeathSpriteHash) {
+								_deathSprite = sprite;
+								_deathColors = new[] { clothes, skin };
+								return;
+							}
+						}
+					}
+				}
+			}
+		}
+
+		private static UInt64 GetHash(NesSprite sprite, int clothes, int skin)
+		{
+			UInt64 hash = 0xCBF29CE484222325;
+			for(int i = 0; i < 128; i++) {
+				int color = sprite[i % 8, i / 8];
+				hash = (hash ^ (color == clothes ? 1u : (color == skin ? 2u : 0u))) * 0x100000001B3;
+			}
+			return hash;
+		}
+
 		/// <summary>Updates the picture of the map while it is on the screen, the last picture is kept during levels</summary>
 		private bool UpdateMap()
 		{
+			if(_ram[Tileset] != 0) {
+				//The map is gradually hidden before a level starts: go back to the last complete picture
+				_mapPollCount = 0;
+				if(_recentMaps.Count == 0) {
+					return false;
+				}
+				int limit = GetVisiblePixelLimit();
+				SetMap(_recentMaps.FindLast(map => map.VisiblePixels >= limit).Frame);
+				_recentMaps.Clear();
+				return true;
+			}
+
 			//Wait until the map has replaced the previous screen
-			_mapPollCount = _ram[Tileset] == 0 ? _mapPollCount + 1 : 0;
+			_mapPollCount++;
 			if(!EmuApi.GetFrameThumbnail(_frame, FrameWidth, FrameHeight) || _mapPollCount < 8) {
 				return false;
 			}
@@ -147,13 +216,31 @@ namespace Mesen.Controls
 				return false;
 			}
 
+			_recentMaps.Add(((UInt32[])_frame.Clone(), visiblePixels));
+			if(_recentMaps.Count > RecentMapCount) {
+				_recentMaps.RemoveAt(0);
+			}
+			if(visiblePixels < GetVisiblePixelLimit()) {
+				return false;
+			}
+			SetMap(_frame);
+			return true;
+		}
+
+		private int GetVisiblePixelLimit()
+		{
+			//Moving sprites slightly change the number of pixels
+			return _recentMaps.Max(map => map.VisiblePixels) - 400;
+		}
+
+		private void SetMap(UInt32[] frame)
+		{
 			_map ??= new WriteableBitmap(new PixelSize(FrameWidth, FrameHeight), new Avalonia.Vector(96, 96), PixelFormat.Bgra8888, AlphaFormat.Opaque);
 			using(ILockedFramebuffer buffer = _map.Lock()) {
 				for(int y = 0; y < FrameHeight; y++) {
-					Marshal.Copy((int[])(object)_frame, y * FrameWidth, buffer.Address + y * buffer.RowBytes, FrameWidth);
+					Marshal.Copy((int[])(object)frame, y * FrameWidth, buffer.Address + y * buffer.RowBytes, FrameWidth);
 				}
 			}
-			return true;
 		}
 
 		public override void DrawLeft(DrawingContext context)
@@ -199,18 +286,45 @@ namespace Mesen.Controls
 
 			double y = 420;
 			DrawText(context, MiniNesText.GameDeaths, Width / 2, y, 20, RedBrush);
-			DrawDeaths(context, "MARIO", RedBrush, ConfigManager.Config.Preferences.MiniNesSmb3MarioDeaths, y + 50);
-			DrawDeaths(context, "LUIGI", GreenBrush, ConfigManager.Config.Preferences.MiniNesSmb3LuigiDeaths, y + 210);
+			DrawDeaths(context, 0, "MARIO", RedBrush, ConfigManager.Config.Preferences.MiniNesSmb3MarioDeaths, y + 50);
+			DrawDeaths(context, 1, "LUIGI", GreenBrush, ConfigManager.Config.Preferences.MiniNesSmb3LuigiDeaths, y + 210);
 		}
 
-		private static void DrawDeaths(DrawingContext context, string name, IBrush brush, UInt32 count, double y)
+		private void DrawDeaths(DrawingContext context, int player, string name, IBrush brush, UInt32 count, double y)
 		{
 			Rect area = new(20, y, Width - 40, 130);
-			context.DrawRectangle(SlotBrush, null, area, 6, 6);
+			context.DrawRectangle(SkyBrush, null, area, 6, 6);
 			context.DrawRectangle(brush, null, area.WithHeight(38), 6, 6);
 			DrawText(context, name, Width / 2, y + 11, 16, WhiteBrush);
-			GamePanelIcon.Skull.Draw(context, new Rect(area.X + 22, y + 54, 60, 60), WhiteBrush, SlotBrush, WhiteBrush);
-			DrawText(context, count.ToString(), area.X + 136, y + 70, 30, WhiteBrush);
+
+			Rect icon = new(area.X + 12, y + 46, 90, 76);
+			if(_deathSprite != null) {
+				using(context.PushClip(new Rect(area.X, y + 38, area.Width, area.Height - 38))) {
+					Rect position = icon.Translate(new Avalonia.Vector(0, GetDeathOffset(player)));
+					_deathSprite.Draw(context, position, GetDeathColors(player));
+				}
+			} else {
+				GamePanelIcon.Skull.Draw(context, icon.Deflate(8), BlackBrush, SkyBrush, BlackBrush);
+			}
+			DrawText(context, count.ToString(), area.X + 146, y + 70, count > 99 ? 24 : 30, BlackBrush);
+		}
+
+		private IBrush[] GetDeathColors(int player)
+		{
+			IBrush[] colors = { OutlineBrush, OutlineBrush, OutlineBrush };
+			colors[_deathColors[0] - 1] = NesSprite.GetBrush(player == 0 ? 0x16 : 0x1A);
+			colors[_deathColors[1] - 1] = NesSprite.GetBrush(0x36);
+			return colors;
+		}
+
+		/// <summary>Same movement as in the game: a short pause, a jump, and then the player falls off the screen</summary>
+		private double GetDeathOffset(int player)
+		{
+			double time = (DateTime.UtcNow - _lastDeath[player]).TotalSeconds - 0.5;
+			if(time < 0 || time > DeathAnimationLength.TotalSeconds - 0.5) {
+				return 0;
+			}
+			return Math.Min(100, time * time * 280 - time * 170);
 		}
 
 		private static readonly string[] BossNames = { "LARRY", "MORTON", "WENDY", "IGGY", "ROY", "LEMMY", "LUDWIG", "BOWSER" };
