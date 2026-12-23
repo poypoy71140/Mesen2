@@ -47,6 +47,7 @@ namespace Mesen.Controls
 		private const int Map = 0x668 - InventoryStart; //1 bit per dungeon
 		private const int Compass9 = 0x669 - InventoryStart;
 		private const int Map9 = 0x66A - InventoryStart;
+		private const int Clock = 0x66C - InventoryStart; //Only active in the current room
 		private const int Rupees = 0x66D - InventoryStart;
 		private const int Keys = 0x66E - InventoryStart;
 		private const int Hearts = 0x66F - InventoryStart; //Upper 4 bits: containers - 1, lower 4 bits: full hearts
@@ -88,10 +89,12 @@ namespace Mesen.Controls
 		private const int LetterTile = 0x4C; //Also used for the map
 		private const int BraceletTile = 0x4E;
 		private const int ShieldTile = 0x56;
+		private const int ClockTile = 0x66;
 		private const int CompassTile = 0x6A;
 		private const int RaftTile = 0x6C;
 		private const int LadderTile = 0x76;
 		private const int FirstWideTile = 0x62; //The next sprites only contain the left half of the picture
+		private const int TriforceTile = 0x6E;
 		private const int TileCount = 0x78;
 
 		//Colors of the first 3 sprite palettes (4 bytes each), the first one changes with the rings
@@ -136,7 +139,7 @@ namespace Mesen.Controls
 			}
 
 			changed = UpdateGraphics(zeroPage[GameMode] == PlayMode);
-			changed |= _dungeonMap.Update(level);
+			changed |= _dungeonMap.Update(level, zeroPage[GameMode] == PlayMode, GetDungeonItems(inventory, level).HasMap);
 			byte[] deaths = new byte[SaveSlotCount];
 			EmuApi.ReadConsoleMemory(MemoryType.NesInternalRam, DeathCount, deaths, SaveSlotCount);
 			int deathCount = zeroPage[SaveSlot] < SaveSlotCount ? deaths[zeroPage[SaveSlot]] : 0;
@@ -247,18 +250,23 @@ namespace Mesen.Controls
 				(Ladder, LadderTile, 0),
 				(MagicalKey, MagicalKeyTile, 2),
 				(Bracelet, BraceletTile, 2),
-				(MagicalShield, ShieldTile, 0)
+				(MagicalShield, ShieldTile, 0),
+				(Clock, ClockTile, 2)
 			};
 			for(int i = 0; i < equipment.Length; i++) {
-				Rect slot = GetItemSlot(i < 6 ? i : 7, 178);
-				DrawSlot(context, slot, false);
+				Rect slot = GetItemSlot(i, 178);
+				if(i >= 6) {
+					//Center the last row
+					slot = slot.Translate(new Avalonia.Vector(36, 0));
+				}
+				DrawSlot(context, slot, equipment[i].Item == Clock && Has(Clock));
 				DrawItem(context, slot.Deflate(4), Has(equipment[i].Item), equipment[i].Tile, equipment[i].Palette);
 			}
 
 			DrawTriforce(context, 432);
 
 			//Map and compass of the current dungeon, and keys
-			(bool hasMap, bool hasCompass) = GetDungeonItems();
+			(bool hasMap, bool hasCompass) = GetDungeonItems(_inventory, _level);
 			Rect map = new(36, 630, 72, 72);
 			Rect compass = new(132, 630, 72, 72);
 			Rect key = new(36, 718, 168, 72);
@@ -282,11 +290,16 @@ namespace Mesen.Controls
 			DrawText(context, count, slot.Center.X, slot.Bottom - 30, 18, WhiteBrush);
 		}
 
+		private NesSprite GetLink()
+		{
+			return _link ??= new NesSprite(_tiles, LinkLeftTile * 16, LinkRightTile * 16);
+		}
+
 		/// <summary>Link, the number of deaths and the hearts</summary>
 		private void DrawStatus(DrawingContext context)
 		{
-			_link ??= new NesSprite(_tiles, LinkLeftTile * 16, false, false, new NesSprite(_tiles, LinkRightTile * 16, false));
-			_link.Draw(context, new Rect(20, 4, 76, 64), _colors[0]);
+			NesSprite link = GetLink();
+			link.Draw(context, new Rect(20, 4, 76, 64), _colors[0]);
 			DrawText(context, MiniNesText.GameDeaths, 164, 14, 16, RedBrush);
 			DrawText(context, _deaths.ToString(), 164, 40, 24, WhiteBrush);
 
@@ -328,19 +341,22 @@ namespace Mesen.Controls
 
 		private void DrawDungeon(DrawingContext context, double y)
 		{
-			(bool hasMap, bool hasCompass) = GetDungeonItems();
+			(bool hasMap, bool hasCompass) = GetDungeonItems(_inventory, _level);
 			DrawText(context, _level == 0 ? "HYRULE" : MiniNesText.GameDungeon(_level), Width / 2, y, 16, RedBrush);
 			Rect area = new(12, y + 34, 216, 176);
 			context.DrawRectangle(DisabledBrush, null, area.Inflate(4), 4, 4);
-			_dungeonMap.Draw(context, area, hasMap, hasCompass);
+			_dungeonMap.Draw(context, area, hasMap, hasCompass,
+				cell => GetLink().Draw(context, cell, _colors[0]),
+				cell => GetSprite(TriforceTile).Draw(context, cell, _colors[2])
+			);
 		}
 
-		private (bool HasMap, bool HasCompass) GetDungeonItems()
+		private static (bool HasMap, bool HasCompass) GetDungeonItems(byte[] inventory, int level)
 		{
-			int mask = _level is > 0 and < 9 ? 1 << (_level - 1) : 0xFF;
+			int mask = level is > 0 and < 9 ? 1 << (level - 1) : 0xFF;
 			return (
-				_level > 0 && (_inventory[_level < 9 ? Map : Map9] & mask) != 0,
-				_level > 0 && (_inventory[_level < 9 ? Compass : Compass9] & mask) != 0
+				level > 0 && (inventory[level < 9 ? Map : Map9] & mask) != 0,
+				level > 0 && (inventory[level < 9 ? Compass : Compass9] & mask) != 0
 			);
 		}
 
@@ -395,14 +411,18 @@ namespace Mesen.Controls
 			context.DrawRectangle(SlotBrush, null, area, 5, 5);
 		}
 
-		private void DrawItem(DrawingContext context, Rect area, bool enabled, int tile, int palette)
+		private NesSprite GetSprite(int tile)
 		{
 			if(!_sprites.TryGetValue(tile, out NesSprite? sprite)) {
 				_sprites[tile] = sprite = new NesSprite(_tiles, tile * 16, tile >= FirstWideTile);
 			}
+			return sprite;
+		}
 
+		private void DrawItem(DrawingContext context, Rect area, bool enabled, int tile, int palette)
+		{
 			//Items that were not found yet are shown as a dark silhouette
-			sprite.Draw(context, area, enabled ? _colors[Math.Clamp(palette, 0, _colors.Length - 1)] : DisabledSpriteColors);
+			GetSprite(tile).Draw(context, area, enabled ? _colors[Math.Clamp(palette, 0, _colors.Length - 1)] : DisabledSpriteColors);
 		}
 	}
 }
