@@ -77,6 +77,7 @@ namespace Mesen.Config
 		[Reactive] public bool MiniNesDownloadCovers { get; set; } = true;
 		[Reactive] public bool MiniNesSortByDate { get; set; } = false;
 		public List<UInt16> MiniNesHomeButtons { get; set; } = new();
+		public UInt32 MiniNesSmbLevels { get; set; } = 0;
 		public bool MiniNesShortcutInitialized { get; set; } = false;
 
 		//The Mini NES interface always uses a home screen and only shows the menu bar on demand

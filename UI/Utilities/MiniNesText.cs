@@ -33,8 +33,8 @@ namespace Mesen.Utilities
 		public static string DisplayPixel => Get("PIXEL PERFECT", "PIXEL PARFAIT");
 		public static string DisplayPixelInfo => Get("Perfectly square pixels", "Pixels bien carrés");
 
-		public static string DisplayWidescreen => Get("16:9 FULL SCREEN", "16:9 PLEIN ÉCRAN");
-		public static string DisplayWidescreenInfo => Get("Nothing cut, nothing stretched", "Rien de coupé ni d'étiré");
+		public static string DisplayGameMenu => Get("4:3 + GAME MENU", "4:3 + MENU DU JEU");
+		public static string DisplayGameMenuInfo => Get("Zelda 1, Super Mario Bros. 1", "Zelda 1, Super Mario Bros. 1");
 		public static string Frame => Get("SIDE FRAME", "CADRE SUR LES CÔTÉS");
 		public static string FrameInfo(bool enabled) => enabled ? Get("Enabled", "Activé") : Get("Disabled", "Désactivé");
 
@@ -58,6 +58,11 @@ namespace Mesen.Utilities
 		public static string GamepadReady(int player) => Get("Player " + player + " gamepad ready", "Manette du joueur " + player + " prête");
 		public static string Cancel => Get("Cancel", "Annuler");
 		public static string Skip => Get("Skip", "Passer");
+
+		public static string GameItems => Get("ITEMS", "OBJETS");
+		public static string GameEquipment => Get("EQUIPMENT", "ÉQUIPEMENT");
+		public static string GameWorld(int number) => Get("WORLD ", "MONDE ") + number;
+		public static string GameDungeon(int number) => Get("DUNGEON ", "DONJON ") + number;
 
 		public static string HomeScreen => Get("Home screen", "Accueil");
 		public static string HomeScreenInfo(string? key) => "Select + Start" + (key == null ? "" : Get(" or ", " ou ") + key);

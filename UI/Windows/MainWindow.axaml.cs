@@ -52,7 +52,7 @@ namespace Mesen.Windows
 		private Panel _rendererPanel;
 		private NativeRenderer _renderer;
 		private MiniNesFrame _gameFrame;
-		private MiniNesSideFill _sideFill;
+		private GamePanel _gamePanel;
 		private SoftwareRendererView _softwareRenderer;
 		private Size _rendererSize;
 		private bool _usesSoftwareRenderer;
@@ -107,7 +107,8 @@ namespace Mesen.Windows
 
 			_renderer = this.GetControl<NativeRenderer>("Renderer");
 			_gameFrame = this.GetControl<MiniNesFrame>("GameFrame");
-			_sideFill = this.GetControl<MiniNesSideFill>("SideFill");
+			_gamePanel = this.GetControl<GamePanel>("GamePanel");
+			_gamePanel.ActiveChanged += ResizeRenderer;
 			_softwareRenderer = this.GetControl<SoftwareRendererView>("SoftwareRenderer");
 			_audioPlayer = this.GetControl<ContentControl>("AudioPlayer");
 			_mainMenu = this.GetControl<MainMenuView>("MainMenu");
@@ -569,8 +570,8 @@ namespace Mesen.Windows
 			_model.SoftwareRenderer.Height = height;
 
 			bool showFrame = !_model.RecentGames.Visible && (WindowState is WindowState.FullScreen or WindowState.Maximized);
-			_gameFrame.Update(new Size(width, height), showFrame && !MiniNesSideFill.IsEnabledInConfig);
-			_sideFill.Update(new Size(width, height), showFrame);
+			_gamePanel.Update(_model.RomInfo, new Size(width, height), showFrame);
+			_gameFrame.Update(new Size(width, height), showFrame && !_gamePanel.IsActive);
 		}
 
 		private void OnWindowStateChanged()

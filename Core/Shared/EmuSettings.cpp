@@ -484,7 +484,7 @@ double EmuSettings::GetAspectRatio(ConsoleRegion region, FrameInfo baseFrameSize
 		case VideoAspectRatio::Standard: return 4.0 / 3.0;
 		case VideoAspectRatio::Widescreen: return 16.0 / 9.0;
 		case VideoAspectRatio::WidescreenZoom:
-			//The sides are filled by the UI, the game itself keeps the aspect ratio of a 4:3 TV (except for handheld consoles)
+			//The UI can display information on each side of the game, which keeps the aspect ratio of a 4:3 TV (except for handheld consoles)
 			switch(_emu->GetConsoleType()) {
 				case ConsoleType::Gameboy:
 				case ConsoleType::Gba:
