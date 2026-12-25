@@ -1,26 +1,35 @@
-//! Clavier et manettes. Les manettes connues de SDL marchent sans réglage ; les
-//! autres reçoivent une disposition de base, réglable bouton par bouton.
+//! Clavier et manettes, jusqu'à quatre joueurs. Les manettes connues de SDL marchent
+//! sans réglage ; les autres reçoivent une disposition de base, réglable bouton par bouton.
 
 use crate::config::Config;
+use crate::journal::log;
+use crate::lang::t;
+use crate::pads::{Key, Model};
 use nes_core::nes::*;
 use sdl2::controller::{Axis, Button, GameController};
-use sdl2::joystick::{HatState, Joystick};
+use sdl2::joystick::{HatState, Joystick, PowerLevel};
 use sdl2::keyboard::{KeyboardState, Scancode};
+use sdl2::sys;
 use sdl2::{GameControllerSubsystem, JoystickSubsystem};
 
 /// Bit ajouté aux boutons de la NES : retour au menu.
 pub const MENU: u16 = 0x100;
+pub const PLAYERS: usize = 4;
+
 /// Ordre des questions de l'écran de réglage.
-pub const SETUP: [(&str, u8); 8] = [
-    ("Haut", BTN_UP),
-    ("Bas", BTN_DOWN),
-    ("Gauche", BTN_LEFT),
-    ("Droite", BTN_RIGHT),
-    ("Select", BTN_SELECT),
-    ("Start", BTN_START),
-    ("B", BTN_B),
-    ("A", BTN_A),
+pub const SETUP: [(u16, Key); 9] = [
+    (BTN_UP as u16, Key::Up),
+    (BTN_DOWN as u16, Key::Down),
+    (BTN_LEFT as u16, Key::Left),
+    (BTN_RIGHT as u16, Key::Right),
+    (BTN_A as u16, Key::East),
+    (BTN_B as u16, Key::South),
+    (BTN_SELECT as u16, Key::Select),
+    (BTN_START as u16, Key::Start),
+    (MENU, Key::Home),
 ];
+/// Certaines manettes n'ont pas les derniers : on peut les passer.
+pub const FIRST_OPTIONAL: usize = 6;
 
 /// Un bouton, un côté d'un axe ou une direction de croix, tels que la manette les envoie.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -30,7 +39,7 @@ pub enum Raw {
     Hat(u32, u8),
 }
 impl Raw {
-    fn encode(self) -> String {
+    pub fn encode(self) -> String {
         match self {
             Raw::Button(n) => format!("b{n}"),
             Raw::Axis(n, plus) => format!("a{n}{}", if plus { '+' } else { '-' }),
@@ -51,13 +60,22 @@ impl Raw {
     }
 }
 
+pub type Map = Vec<Option<Raw>>;
+
 pub struct Pad {
     joy: Joystick,
     pad: Option<GameController>,
+    /// SDL nomme les boutons d'après ce qui est écrit dessus (Nintendo) ou d'après leur place.
+    labels: bool,
     guid: String,
     /// Position des axes au repos : certaines gâchettes reposent à une extrémité.
     rest: Vec<i16>,
-    custom: Option<Vec<Raw>>,
+    custom: Option<Map>,
+    pub player: usize,
+    pub model: Model,
+    pub auto_model: Model,
+    /// Boutons enfoncés, tels qu'ils sont placés sur la manette (un bit par `Key`).
+    pub lit: u32,
 }
 
 fn hat_bits(h: HatState) -> u8 {
@@ -85,7 +103,35 @@ impl Pad {
     pub fn known(&self) -> bool {
         self.pad.is_some() || self.custom.is_some()
     }
-    fn held(&self, r: Raw) -> bool {
+    /// « Sans fil, batterie pleine »…
+    pub fn power(&self) -> &'static str {
+        match self.joy.power_level() {
+            Ok(PowerLevel::Wired) => t("Filaire", "Wired"),
+            Ok(PowerLevel::Empty) => t("Batterie presque vide", "Battery almost empty"),
+            Ok(PowerLevel::Low) => t("Batterie faible", "Low battery"),
+            Ok(PowerLevel::Medium) => t("Batterie moyenne", "Medium battery"),
+            Ok(PowerLevel::Full) => t("Batterie pleine", "Full battery"),
+            _ => "",
+        }
+    }
+    /// Ce que la manette dit d'elle-même, pour le journal.
+    pub fn details(&self) -> String {
+        let j = &self.joy;
+        let kind = if self.custom.is_some() {
+            "réglée par le joueur"
+        } else if self.pad.is_some() {
+            "connue"
+        } else {
+            "inconnue"
+        };
+        let (axes, hats) = (j.num_axes(), j.num_hats());
+        let id = &self.guid;
+        format!(
+            "{}, joueur {}, image {}, {kind}, {} boutons, {axes} axes, {hats} croix, {id}, repos {:?}, {}",
+            self.name(), self.player + 1, self.model.key(), j.num_buttons(), self.rest, self.power()
+        )
+    }
+    pub fn held(&self, r: Raw) -> bool {
         match r {
             Raw::Button(n) => self.joy.button(n).unwrap_or(false),
             Raw::Axis(n, plus) => {
@@ -102,52 +148,112 @@ impl Pad {
         let axes = (0..j.num_axes()).flat_map(|n| [Raw::Axis(n, false), Raw::Axis(n, true)]);
         (0..j.num_buttons()).map(Raw::Button).chain(hats).chain(axes).find(|r| self.held(*r))
     }
-    fn read(&self) -> u16 {
-        let mut r = 0u16;
+
+    /// Lit la manette : rend les boutons pour la console et note ceux à allumer sur l'image.
+    fn read(&mut self) -> u16 {
+        let (mut r, mut lit) = (0u16, 0u32);
+        let mut on = |bit: u16, key: Key| {
+            r |= bit;
+            lit |= key.bit();
+        };
+        let (a, b, sel, start) = (BTN_A as u16, BTN_B as u16, BTN_SELECT as u16, BTN_START as u16);
+        let dirs = [
+            (BTN_UP as u16, Key::Up),
+            (BTN_DOWN as u16, Key::Down),
+            (BTN_LEFT as u16, Key::Left),
+            (BTN_RIGHT as u16, Key::Right),
+        ];
+        let mut stick_dirs = 0;
         if let Some(map) = &self.custom {
-            for (raw, (_, bit)) in map.iter().zip(SETUP) {
-                if self.held(*raw) {
-                    r |= bit as u16;
+            for (raw, (bit, key)) in map.iter().zip(SETUP) {
+                if raw.is_some_and(|raw| self.held(raw)) {
+                    on(bit, key);
                 }
             }
         } else if let Some(p) = &self.pad {
-            let table = [
-                (Button::A, BTN_A as u16),
-                (Button::Y, BTN_A as u16),
-                (Button::B, BTN_B as u16),
-                (Button::X, BTN_B as u16),
-                (Button::Back, BTN_SELECT as u16),
-                (Button::Start, BTN_START as u16),
-                (Button::DPadUp, BTN_UP as u16),
-                (Button::DPadDown, BTN_DOWN as u16),
-                (Button::DPadLeft, BTN_LEFT as u16),
-                (Button::DPadRight, BTN_RIGHT as u16),
-                (Button::Guide, MENU),
-            ];
-            for (b, bit) in table {
-                if p.button(b) {
-                    r |= bit;
+            // Même place sur la manette, que SDL lise le nom du bouton ou sa position.
+            let [ka, kb, kx, ky] = if self.labels {
+                [Key::East, Key::South, Key::North, Key::West]
+            } else {
+                [Key::South, Key::East, Key::West, Key::North]
+            };
+            for (button, bit, key) in [
+                (Button::A, a, ka),
+                (Button::Y, a, ky),
+                (Button::B, b, kb),
+                (Button::X, b, kx),
+                (Button::Back, sel, Key::Select),
+                (Button::Start, start, Key::Start),
+                (Button::DPadUp, dirs[0].0, Key::Up),
+                (Button::DPadDown, dirs[1].0, Key::Down),
+                (Button::DPadLeft, dirs[2].0, Key::Left),
+                (Button::DPadRight, dirs[3].0, Key::Right),
+                (Button::Guide, MENU, Key::Home),
+                (Button::LeftShoulder, 0, Key::L),
+                (Button::RightShoulder, 0, Key::R),
+                (Button::LeftStick, 0, Key::StickL),
+                (Button::RightStick, 0, Key::StickR),
+            ] {
+                if p.button(button) {
+                    on(bit, key);
                 }
             }
-            r |= stick(p.axis(Axis::LeftX), p.axis(Axis::LeftY));
+            // Une gâchette pas encore touchée peut être annoncée à mi-course.
+            for (axis, key) in [(Axis::TriggerLeft, Key::L), (Axis::TriggerRight, Key::R)] {
+                if p.axis(axis) > 20_000 {
+                    on(0, key);
+                }
+            }
+            stick_dirs = stick(p.axis(Axis::LeftX), p.axis(Axis::LeftY));
+            if stick_dirs != 0 {
+                on(stick_dirs, Key::StickL);
+            }
         } else {
             // Disposition la plus courante des manettes USB façon NES.
-            for (n, bit) in [(0, BTN_B), (1, BTN_A), (2, BTN_B), (3, BTN_A), (8, BTN_SELECT), (9, BTN_START)] {
+            for (n, bit, key) in [
+                (0, b, Key::South),
+                (1, a, Key::East),
+                (2, b, Key::West),
+                (3, a, Key::North),
+                (8, sel, Key::Select),
+                (9, start, Key::Start),
+            ] {
                 if self.held(Raw::Button(n)) {
-                    r |= bit as u16;
+                    on(bit, key);
                 }
             }
-            for (d, bit) in [(1, BTN_UP), (2, BTN_RIGHT), (4, BTN_DOWN), (8, BTN_LEFT)] {
+            for (d, i) in [(1, 0), (2, 3), (4, 1), (8, 2)] {
                 if self.held(Raw::Hat(0, d)) {
-                    r |= bit as u16;
+                    on(dirs[i].0, dirs[i].1);
                 }
             }
-            r |= stick(self.joy.axis(0).unwrap_or(0), self.joy.axis(1).unwrap_or(0));
+            stick_dirs = stick(self.joy.axis(0).unwrap_or(0), self.joy.axis(1).unwrap_or(0));
         }
-        if r & (BTN_SELECT | BTN_START) as u16 == (BTN_SELECT | BTN_START) as u16 {
+        if self.pad.is_none() || !self.model.has_sticks() {
+            for (bit, key) in dirs {
+                if stick_dirs & bit != 0 {
+                    on(bit, key);
+                }
+            }
+        }
+        self.lit = lit;
+        if r & (sel | start) == sel | start {
             r = MENU;
         }
         r
+    }
+
+    /// Allume le voyant du bon numéro sur les manettes qui en ont.
+    fn show_player(&self) {
+        if self.pad.is_some() {
+            // SAFETY : SDL accepte tout numéro d'appareil et rend un pointeur nul s'il est inconnu.
+            unsafe {
+                let c = sys::SDL_GameControllerFromInstanceID(self.id() as sys::SDL_JoystickID);
+                if !c.is_null() {
+                    sys::SDL_GameControllerSetPlayerIndex(c, self.player as i32);
+                }
+            }
+        }
     }
 }
 
@@ -173,32 +279,79 @@ impl Input {
     }
     /// Une manette vient d'être branchée ; rend sa place dans la liste.
     pub fn plug(&mut self, index: u32, cfg: &Config) -> Option<usize> {
-        let joy = self.joys.open(index).ok()?;
+        let joy = match self.joys.open(index) {
+            Ok(j) => j,
+            Err(e) => {
+                log(format!("Manette détectée mais illisible : {e}"));
+                return None;
+            }
+        };
         if self.pads.iter().any(|p| p.id() == joy.instance_id()) {
             return None;
         }
         let pad = self.ctrls.is_game_controller(index).then(|| self.ctrls.open(index).ok()).flatten();
         let guid = joy.guid().string();
-        let rest = (0..joy.num_axes()).map(|n| joy.axis(n).unwrap_or(0)).map(|v| if v.abs() > 24_000 { v } else { 0 }).collect();
-        let custom = cfg.get(&format!("manette.{guid}")).and_then(parse_map);
-        self.pads.push(Pad { joy, pad, guid, rest, custom });
+        let rest: Vec<i16> =
+            (0..joy.num_axes()).map(|n| joy.axis(n).unwrap_or(0)).map(|v| if v.abs() > 24_000 { v } else { 0 }).collect();
+        let custom = load_map(cfg, &guid);
+        // SAFETY : `index` vient de l'évènement de branchement.
+        let kind = unsafe { sys::SDL_GameControllerTypeForIndex(index as i32) };
+        use sys::SDL_GameControllerType::*;
+        let labels = matches!(
+            kind,
+            SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_PRO
+                | SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_LEFT
+                | SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT
+                | SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_PAIR
+        ) || guid.get(8..12) == Some("7e05");
+        let auto_model = Model::guess(&joy.name(), &guid, joy.num_axes());
+        let model = cfg.get(&format!("image.{guid}")).and_then(Model::from_key).unwrap_or(auto_model);
+        let player = (0..PLAYERS).find(|n| self.pads.iter().all(|p| p.player != *n)).unwrap_or(PLAYERS - 1);
+        let new = Pad { joy, pad, labels, guid, rest, custom, player, model, auto_model, lit: 0 };
+        log(format!("Manette connectée : {}", new.details()));
+        new.show_player();
+        self.pads.push(new);
         Some(self.pads.len() - 1)
     }
     pub fn unplug(&mut self, id: u32) {
-        self.pads.retain(|p| p.id() != id);
+        if let Some(i) = self.pads.iter().position(|p| p.id() == id) {
+            let p = self.pads.remove(i);
+            log(format!("Manette déconnectée : {} (joueur {})", p.name(), p.player + 1));
+        }
     }
-    pub fn customize(&mut self, i: usize, map: Vec<Raw>, cfg: &mut Config) {
+    /// Donne le numéro suivant à cette manette ; celle qui l'avait prend l'ancien.
+    pub fn next_player(&mut self, i: usize) {
+        let old = self.pads[i].player;
+        let new = (old + 1) % PLAYERS;
+        if let Some(o) = self.pads.iter_mut().find(|p| p.player == new) {
+            o.player = old;
+            o.show_player();
+        }
+        self.pads[i].player = new;
+        self.pads[i].show_player();
+        log(format!("{} devient le joueur {}", self.pads[i].name(), new + 1));
+    }
+    pub fn next_model(&mut self, i: usize, cfg: &mut Config) {
         let p = &mut self.pads[i];
-        let text: Vec<String> = map.iter().map(|r| r.encode()).collect();
-        cfg.set(&format!("manette.{}", p.guid), text.join(","));
+        p.model = p.model.next();
+        let key = format!("image.{}", p.guid);
+        if p.model == p.auto_model { cfg.remove(&key) } else { cfg.set(&key, p.model.key()) }
+    }
+    pub fn customize(&mut self, i: usize, map: Map, cfg: &mut Config) {
+        let p = &mut self.pads[i];
+        let text: Vec<String> = map.iter().map(|r| r.map_or("-".into(), Raw::encode)).collect();
+        log(format!("Manette réglée : {} = {}", p.name(), text.join(",")));
+        cfg.set(&format!("boutons.{}", p.guid), text.join(","));
         p.custom = Some(map);
     }
 
-    /// Boutons des deux joueurs ; le clavier joue avec la première manette.
-    pub fn read(&self, keys: &KeyboardState) -> [u16; 2] {
-        let mut r = [0u16; 2];
-        for (i, p) in self.pads.iter().enumerate() {
-            r[i.min(1)] |= p.read();
+    /// Boutons des quatre joueurs ; le clavier joue avec la première manette.
+    /// Sans multitap, les manettes 3 et 4 jouent avec les joueurs 1 et 2.
+    pub fn read(&mut self, keys: &KeyboardState, four: bool) -> [u16; PLAYERS] {
+        let mut r = [0u16; PLAYERS];
+        for p in &mut self.pads {
+            let n = if four { p.player } else { p.player & 1 };
+            r[n] |= p.read();
         }
         // Positions des touches, pas leur nom : sur un clavier français, ce sont W et X.
         for (k, bit) in [
@@ -233,9 +386,35 @@ fn clean(mut b: u16) -> u16 {
     b
 }
 
-fn parse_map(s: &str) -> Option<Vec<Raw>> {
-    let v: Option<Vec<Raw>> = s.split(',').map(Raw::decode).collect();
+fn load_map(cfg: &Config, guid: &str) -> Option<Map> {
+    if let Some(m) = cfg.get(&format!("boutons.{guid}")) {
+        return parse_map(m);
+    }
+    // Réglage du prototype 1 : haut, bas, gauche, droite, Select, Start, B, A.
+    let v: Option<Vec<Raw>> = cfg.get(&format!("manette.{guid}"))?.split(',').map(Raw::decode).collect();
+    let v = v.filter(|v| v.len() == 8)?;
+    Some([0, 1, 2, 3, 7, 6, 4, 5].iter().map(|i| Some(v[*i])).chain([None]).collect())
+}
+fn parse_map(s: &str) -> Option<Map> {
+    let one = |s: &str| if s == "-" { Some(None) } else { Raw::decode(s).map(Some) };
+    let v: Option<Map> = s.split(',').map(one).collect();
     v.filter(|v| v.len() == SETUP.len())
+}
+
+/// Nom d'un bouton de la console, pour le journal.
+pub fn names(buttons: u16) -> String {
+    let all = [
+        (BTN_UP, "haut"),
+        (BTN_DOWN, "bas"),
+        (BTN_LEFT, "gauche"),
+        (BTN_RIGHT, "droite"),
+        (BTN_A, "A"),
+        (BTN_B, "B"),
+        (BTN_SELECT, "Select"),
+        (BTN_START, "Start"),
+    ];
+    let on: Vec<&str> = all.iter().filter(|b| buttons & b.0 as u16 != 0).map(|b| b.1).collect();
+    if on.is_empty() { "rien".into() } else { on.join(" + ") }
 }
 
 #[cfg(test)]
@@ -244,20 +423,21 @@ mod tests {
 
     #[test]
     fn reglage_de_manette_relu() {
-        let map = vec![
-            Raw::Hat(0, 1),
-            Raw::Hat(0, 4),
-            Raw::Axis(0, false),
-            Raw::Axis(10, true),
-            Raw::Button(8),
-            Raw::Button(9),
-            Raw::Button(0),
-            Raw::Button(12),
+        let map: Map = vec![
+            Some(Raw::Hat(0, 1)),
+            Some(Raw::Hat(0, 4)),
+            Some(Raw::Axis(0, false)),
+            Some(Raw::Axis(10, true)),
+            Some(Raw::Button(8)),
+            Some(Raw::Button(9)),
+            None,
+            Some(Raw::Button(12)),
+            None,
         ];
-        let text: Vec<String> = map.iter().map(|r| r.encode()).collect();
+        let text: Vec<String> = map.iter().map(|r| r.map_or("-".into(), Raw::encode)).collect();
         assert_eq!(parse_map(&text.join(",")), Some(map));
         assert_eq!(parse_map("b1,b2"), None);
-        assert_eq!(parse_map("b1,,,,,,,"), None);
+        assert_eq!(parse_map("b1,,,,,,,,"), None);
     }
     #[test]
     fn directions_opposees_annulees() {

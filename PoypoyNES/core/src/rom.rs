@@ -12,7 +12,10 @@ use crate::region::Region;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Expansion {
     Standard,
+    /// Multitap de la NES : les manettes 3 et 4 suivent les deux premières.
     FourScore,
+    /// Multitap de la Famicom : les manettes 3 et 4 passent par la prise d'extension.
+    FamicomFour,
     Zapper,
 }
 
@@ -292,7 +295,8 @@ fn load_ines(name: &str, data: &[u8], save: Option<Vec<u8>>) -> Result<Game, Str
 
 fn input(kind: u8) -> Expansion {
     match kind {
-        2 | 3 => Expansion::FourScore,
+        2 => Expansion::FourScore,
+        3 => Expansion::FamicomFour,
         7..=9 => Expansion::Zapper,
         _ => Expansion::Standard,
     }

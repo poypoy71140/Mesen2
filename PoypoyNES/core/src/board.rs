@@ -130,6 +130,18 @@ impl Board {
     pub fn chr_rom_len(&self) -> usize {
         self.chr_rom_len
     }
+    /// Tous les dessins du jeu, quand ils sont en mémoire morte.
+    pub fn chr_rom(&self) -> &[u8] {
+        &self.mem[self.chr_rom_base..self.chr_rom_base + self.chr_rom_len]
+    }
+    /// Dessins copiés en mémoire vive par le jeu.
+    pub fn chr_ram_bytes(&self) -> &[u8] {
+        &self.mem[self.chr_ram_base..self.chr_ram_base + self.chr_ram_len]
+    }
+    /// Mémoire vidéo interne de la console (plans de décor).
+    pub fn vram_bytes(&self) -> &[u8] {
+        &self.mem[self.vram_base..self.vram_base + 0x800]
+    }
     pub fn wram_len(&self) -> usize {
         self.wram_len
     }

@@ -1,4 +1,4 @@
-# PoypoyNES (prototype)
+# PoypoyNES (prototype 2)
 
 Émulateur NES / Famicom pour Windows, écrit en Rust. Le moteur est neuf ; la base
 de jeux et la palette de couleurs viennent de Mesen, d'où la même licence (GPL-3).
@@ -14,11 +14,47 @@ est repris automatiquement ; les fichiers de Mesen sont lus mais jamais modifié
 | Croix | flèches | croix ou stick |
 | A / B | X / W (Z en qwerty) | A / B |
 | Start / Select | Entrée / Retour arrière ou Maj droite | Start / Select |
-| Menu du jeu | Échap | Home ou Select + Start |
-| Plein écran | F11 | |
-| Mesures | F3 | |
-| Enregistrer / charger (emplacement 1) | F5 / F7 | |
+| Menu du jeu, puis accueil | Échap | Home ou Select + Start |
+| Fermer l'application | bouton « Quitter » en haut à droite de l'accueil, ou dernière ligne du menu du jeu | idem |
+| Signaler un défaut | F8 | menu du jeu |
+| Plein écran | F11 ou Alt + Entrée | menu Options |
+| Mesures | F3 | menu du jeu |
+| Enregistrer / charger (case 1) | F5 / F7 | menu du jeu |
 | Avance rapide | Tab maintenu | |
+
+Sur l'accueil : gauche et droite choisissent un jeu, A le lance, bas ouvre les parties
+gardées, haut ouvre le menu. La dernière partie est toujours gardée en quittant.
+
+## Affichage
+
+Filtre CRT, 4:3, 4:3 avec le menu du jeu sur les côtés (Zelda 1, Super Mario Bros. et
+Super Mario Bros. 3), ou pixels carrés. Les panneaux relisent la mémoire du jeu en
+cours : aucun dessin de jeu n'est fourni avec l'application.
+
+Jaquettes : une image du même nom que le jeu dans `Jaquettes/`, sinon celles déjà
+présentes dans Mesen, sinon celles de libretro-thumbnails (téléchargement que les
+options permettent de couper ; seul le nom du jeu est demandé au site).
+
+## Manettes et multitap
+
+L'écran « Manettes » montre jusqu'à quatre manettes et allume les boutons appuyés. Un
+appui court essaie un bouton, un appui d'une seconde agit : Select change le joueur,
+Start règle les boutons, droite change l'image, A change le multitap, B revient.
+
+Multitap automatique (d'après la base de jeux), NES Four Score ou adaptateur Famicom.
+Sans multitap, les manettes 3 et 4 jouent avec les joueurs 1 et 2.
+
+## Speedrun
+
+Super Mario Bros. (et ses variantes) : chrono, temps par niveau et record, gardé dans
+`Speedrun/`.
+
+## Journal
+
+`Journal/journal.txt` note le PC, l'écran, le son, le jeu, les manettes, une mesure de
+vitesse par minute, chaque à-coup et chaque erreur ; `journal-precedent.txt` est celui
+du lancement d'avant. « Signaler un défaut » ajoute un `Defaut ….zip` : image, dix
+dernières secondes de son et de boutons, et la partie en cours. Tout reste sur le PC.
 
 ## Vitesse et son
 
@@ -40,3 +76,13 @@ et des accessoires.
 
 `nes-test` (paquet `nes-core`) fait tourner le moteur sans fenêtre : ROM de test,
 captures, mesure de vitesse.
+
+`--features essai` ajoute de fausses manettes (voir `app/src/fake_pads.rs`).
+
+## Crédits
+
+- Base de jeux et palette : Mesen (GPL-3).
+- Police Press Start 2P, CodeMan38 (SIL Open Font License, `app/assets/PressStart2P-OFL.txt`).
+- Images des manettes, reprises de 1 Up Controllers, d'après Wikimedia Commons :
+  Evan-Amos (domaine public) et Chris Woodrich (DualSense, CC BY-SA 4.0, recadrée ;
+  <https://creativecommons.org/licenses/by-sa/4.0/deed.fr>).

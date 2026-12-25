@@ -1,60 +1,67 @@
-//! PoypoyNES : la fenêtre, les menus et la boucle de jeu.
+//! PoypoyNES : la fenêtre, la boucle de jeu et les commandes.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod config;
+mod covers;
+#[cfg(feature = "essai")]
+mod fake_pads;
+mod gfx;
+mod home;
+mod icons;
 mod input;
+mod journal;
+mod lang;
 mod library;
+mod menus;
 mod pacer;
-mod ui;
+mod pads;
+mod panels;
+mod speedrun;
+mod video;
+mod zelda_map;
 
 use config::Config;
-use input::{Input, Raw, MENU, SETUP};
-use library::{Entry, Session, SLOTS};
+use gfx::{Gfx, R};
+use home::Home;
+use input::{Input, MENU, PLAYERS};
+use journal::log;
+use lang::t;
+use library::Session;
+use menus::Popup;
 use nes_core::nes::*;
 use nes_core::ppu::{HEIGHT, WIDTH};
+use nes_core::rom::Expansion;
 use nes_core::{palette, Region};
 use pacer::Pacer;
+use panels::Panel;
 use sdl2::audio::{AudioQueue, AudioSpecDesired};
 use sdl2::event::{Event, WindowEvent};
 use sdl2::keyboard::{Keycode, Mod};
 use sdl2::mouse::MouseButton;
-use sdl2::pixels::{Color, PixelFormatEnum};
-use sdl2::rect::Rect;
-use sdl2::render::{Canvas, Texture, TextureCreator};
-use sdl2::video::{FullscreenType, Window, WindowContext};
+use sdl2::video::{FullscreenType, Window};
+use speedrun::Speedrun;
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
-use ui::{fill, Ui, ACCENT, BACK, BAR, DIM, INK};
+use video::Video;
 
 const RATE: i32 = 48_000;
 /// Son gardé d'avance : assez pour ne jamais craquer, assez peu pour rester réactif.
 const AUDIO_AHEAD: f64 = 2_400.0;
-
-enum Screen {
-    Library,
-    Playing,
-    Paused,
-    /// Réglage de la manette : place de la manette, réponses déjà données, attente du relâchement.
-    PadSetup { pad: usize, map: Vec<Raw>, wait: bool },
-}
+/// Son et boutons gardés pour un défaut signalé.
+const MEMORY_SECONDS: usize = 10;
 
 #[derive(Clone, Copy, PartialEq)]
-enum Item {
-    Resume,
-    Save(usize),
-    Load(usize),
-    Region,
-    Disk,
-    Reset,
-    Fullscreen,
-    Volume,
-    Stats,
-    Pad,
-    Quit,
+enum Screen {
+    Home,
+    Playing,
+    Paused,
 }
 
 /// Une impulsion de navigation, venue du clavier ou d'une manette.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Nav {
     Up,
     Down,
@@ -62,41 +69,108 @@ enum Nav {
     Right,
     Ok,
     Back,
+    Select,
+}
+
+/// Ce que fait un clic sur une zone de l'écran.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Act {
+    None,
+    Nav(Nav),
+    Menu(usize),
+    Card(usize),
+    Thumb(usize),
+    Slot(usize),
+    Folder,
+    Row(usize),
+    Close,
+    Skip,
+    PadPlayer(usize),
+    PadModel(usize),
+    PadSetup(usize),
+    Multitap,
+    CopyLog,
+    CopyPrevious,
+    OpenLogs,
+}
+
+/// Mesures de la dernière minute, pour le journal.
+struct Perf {
+    since: Instant,
+    frames: u32,
+    /// Temps de calcul d'une image du jeu : total et maximum, en secondes.
+    emu: (f64, f64),
+    hitches: u32,
+    worst: f64,
+    dry: u32,
+    lag: u64,
+    late: u32,
+    quiet_until: Instant,
+}
+impl Perf {
+    fn new() -> Self {
+        let now = Instant::now();
+        // Les premières images après une reprise sont toujours irrégulières.
+        let quiet_until = now + Duration::from_secs(1);
+        Perf { since: now, frames: 0, emu: (0.0, 0.0), hitches: 0, worst: 0.0, dry: 0, lag: 0, late: 0, quiet_until }
+    }
 }
 
 struct App {
     cfg: Config,
-    ui: Ui,
+    g: Gfx,
+    video: Video,
+    clipboard: sdl2::clipboard::ClipboardUtil,
     input: Input,
-    creator: TextureCreator<WindowContext>,
-    frame_tex: Texture,
-    big_tex: Option<(u32, Texture)>,
+    images: covers::Cache,
+    pads: pads::Images,
     palette: [u32; 512],
     audio: Option<AudioQueue<f32>>,
     audio_level: f64,
     pacer: Pacer,
     screen: Screen,
-    games: Vec<Entry>,
-    /// Rang du jeu choisi ; le tout dernier rang est « Choisir un autre dossier ».
-    sel: usize,
-    menu_sel: usize,
+    popup: Option<Popup>,
+    home: Home,
+    pause_sel: usize,
+    clicks: Vec<(R, Act)>,
+
     session: Option<Session>,
+    /// Accessoire prévu pour ce jeu, avant le choix du joueur.
+    game_expansion: Expansion,
+    panel: Option<Box<dyn Panel>>,
+    panel_on: bool,
+    panel_at: Instant,
+    run: Option<Speedrun>,
+
     toast: Option<(String, Instant)>,
     held: u16,
     repeat_at: Instant,
+    /// Select n'agit qu'au relâchement : avec Start, il ouvre le menu.
+    select_armed: bool,
     /// Boutons restés enfoncés depuis un menu : ignorés par le jeu jusqu'au relâchement.
     mute: u16,
+    buttons: [u16; PLAYERS],
     flush_at: Instant,
     volume: u32,
     stats: bool,
     fast: bool,
     fps_count: (u32, Instant, f64),
-    lag_seen: u64,
+    playing: Arc<AtomicBool>,
     quit: bool,
+
+    perf: Perf,
+    /// Durée du dernier dessin et de la dernière attente de l'écran.
+    last_draw: (f64, f64),
+    sound_memory: VecDeque<f32>,
+    /// (image du jeu, joueur, boutons)
+    input_memory: VecDeque<(u64, usize, u16)>,
+    frame_no: u64,
+    jam_said: bool,
 }
 
 fn main() {
     if let Err(e) = run() {
+        log(format!("Démarrage impossible : {e}"));
         let _ = sdl2::messagebox::show_simple_message_box(
             sdl2::messagebox::MessageBoxFlag::ERROR,
             "PoypoyNES",
@@ -108,12 +182,16 @@ fn main() {
 }
 
 fn run() -> Result<(), String> {
+    let cfg = Config::open();
+    journal::open(cfg.dir());
+    lang::set_english(cfg.get("langue") == Some("en"));
     for (k, v) in [
         ("SDL_WINDOWS_DPI_AWARENESS", "permonitorv2"),
         // Manettes Switch, y compris les NES sans fil, lues directement.
         ("SDL_JOYSTICK_HIDAPI", "1"),
         ("SDL_JOYSTICK_HIDAPI_SWITCH", "1"),
         ("SDL_JOYSTICK_HIDAPI_JOY_CONS", "1"),
+        ("SDL_JOYSTICK_HIDAPI_COMBINE_JOY_CONS", "0"),
         ("SDL_JOYSTICK_HIDAPI_NINTENDO_CLASSIC", "1"),
         ("SDL_JOYSTICK_THREAD", "1"),
     ] {
@@ -122,7 +200,7 @@ fn run() -> Result<(), String> {
     let sdl = sdl2::init()?;
     let video = sdl.video()?;
     let window = video
-        .window("PoypoyNES", 960, 720)
+        .window("PoypoyNES", 1280, 720)
         .position_centered()
         .resizable()
         .allow_highdpi()
@@ -131,81 +209,117 @@ fn run() -> Result<(), String> {
     let refresh = refresh_rate(&window);
     let mut cv = window.into_canvas().present_vsync().build().map_err(|e| e.to_string())?;
     let _ = cv.window_mut().set_minimum_size(480, 360);
-    let creator = cv.texture_creator();
-    // Lissage choisi à la création de chaque texture : aucun pour l'image brute du jeu.
-    sdl2::hint::set("SDL_RENDER_SCALE_QUALITY", "0");
-    let frame_tex = creator
-        .create_texture_streaming(PixelFormatEnum::ARGB8888, WIDTH as u32, HEIGHT as u32)
-        .map_err(|e| e.to_string())?;
-    sdl2::hint::set("SDL_RENDER_SCALE_QUALITY", "1");
+    if cfg.flag("plein_ecran", false) {
+        let _ = cv.window_mut().set_fullscreen(FullscreenType::Desktop);
+    }
     let audio = sdl.audio().ok().and_then(|a| {
         let want = AudioSpecDesired { freq: Some(RATE), channels: Some(1), samples: Some(512) };
-        a.open_queue::<f32, _>(None, &want).ok()
+        match a.open_queue::<f32, _>(None, &want) {
+            Ok(q) => {
+                let s = q.spec();
+                log(format!("Son : {}, {} Hz, tampon de {} échantillons", a.current_audio_driver(), s.freq, s.samples));
+                Some(q)
+            }
+            Err(e) => {
+                log(format!("Aucun son : {e}"));
+                None
+            }
+        }
     });
+    log(format!(
+        "PC : {}, {} processeurs, {} Go de mémoire",
+        std::env::consts::OS,
+        sdl2::cpuinfo::cpu_count(),
+        (sdl2::cpuinfo::system_ram() + 512) / 1024
+    ));
+    log_display(&cv);
 
-    let cfg = Config::open();
     let now = Instant::now();
     let volume = cfg.get("volume").and_then(|v| v.parse().ok()).unwrap_or(80).min(100);
+    let g = Gfx::new(cv)?;
     let mut app = App {
-        ui: Ui::new(cv.texture_creator()),
+        video: Video::new(&g)?,
+        g,
+        clipboard: video.clipboard(),
         input: Input::new(sdl.joystick()?, sdl.game_controller()?),
-        creator,
-        frame_tex,
-        big_tex: None,
+        images: covers::Cache::new(),
+        pads: pads::Images::default(),
         palette: palette::table(),
         audio,
         audio_level: AUDIO_AHEAD,
         pacer: Pacer::new(60.0988, refresh),
-        screen: Screen::Library,
-        games: Vec::new(),
-        sel: 0,
-        menu_sel: 0,
+        screen: Screen::Home,
+        popup: None,
+        home: Home::new(),
+        pause_sel: 0,
+        clicks: Vec::new(),
         session: None,
+        game_expansion: Expansion::Standard,
+        panel: None,
+        panel_on: false,
+        panel_at: now,
+        run: None,
         toast: None,
         held: 0,
         repeat_at: now,
+        select_armed: false,
         mute: 0,
+        buttons: [0; PLAYERS],
         flush_at: now,
         volume,
         stats: cfg.flag("mesures", false),
         fast: false,
         fps_count: (0, now, 0.0),
-        lag_seen: 0,
+        playing: Arc::new(AtomicBool::new(false)),
         quit: false,
+        perf: Perf::new(),
+        last_draw: (0.0, 0.0),
+        sound_memory: VecDeque::new(),
+        input_memory: VecDeque::new(),
+        frame_no: 0,
+        jam_said: false,
         cfg,
     };
     app.find_folder();
-    if app.cfg.flag("plein_ecran", false) {
-        let _ = cv.window_mut().set_fullscreen(FullscreenType::Desktop);
-    }
     if let Some(p) = std::env::args_os().nth(1) {
-        app.start(Path::new(&p));
+        app.start(Path::new(&p), None);
     }
 
     let mut pump = sdl.event_pump()?;
     let mut last = Instant::now();
+    #[cfg(feature = "essai")]
+    let mut fake = fake_pads::Fake::new(app.cfg.dir().join("faux.txt"));
     while !app.quit {
+        #[cfg(feature = "essai")]
+        fake.tick();
         for e in pump.poll_iter() {
-            app.event(e, &mut cv);
+            app.event(e);
         }
-        let buttons = app.input.read(&pump.keyboard_state());
-        app.navigate(buttons[0] | buttons[1], &mut cv);
+        let four = app.session.as_ref().is_some_and(|s| is_four(s.nes.expansion));
+        // En dehors du jeu, chaque manette compte, quel que soit son numéro.
+        app.buttons = app.input.read(&pump.keyboard_state(), four);
+        app.navigate(app.buttons.iter().fold(0, |a, b| a | b));
 
         let now = Instant::now();
         let dt = (now - last).as_secs_f64();
         last = now;
-        if matches!(app.screen, Screen::Playing) {
+        if app.screen == Screen::Playing {
+            app.watch(dt);
             let mouse = pump.mouse_state();
-            app.play(dt, buttons, (mouse.x(), mouse.y(), mouse.left()), &cv);
+            app.play(dt, (mouse.x(), mouse.y(), mouse.left()));
         }
-        app.draw(&mut cv);
-        cv.present();
+        let begin = Instant::now();
+        app.draw(dt);
+        let drawn = Instant::now();
+        app.g.cv.present();
+        app.last_draw = ((drawn - begin).as_secs_f64(), drawn.elapsed().as_secs_f64());
         // Sans synchronisation verticale (ou fenêtre cachée), ne pas occuper le PC pour rien.
         if now.elapsed() < Duration::from_millis(2) {
             std::thread::sleep(Duration::from_millis(1));
         }
     }
     app.leave_game();
+    journal::close();
     Ok(())
 }
 
@@ -214,11 +328,24 @@ fn refresh_rate(w: &Window) -> f64 {
     let mode = w.display_index().and_then(|i| w.subsystem().current_display_mode(i));
     mode.map_or(60, |m| m.refresh_rate) as f64
 }
-
-/// Le plus grand rectangle 4/3 dans la fenêtre : toute l'image du jeu, sans rien couper.
-fn picture(w: i32, h: i32) -> Rect {
-    let (pw, ph) = if w * 3 > h * 4 { (h * 4 / 3, h) } else { (w, w * 3 / 4) };
-    Rect::new((w - pw) / 2, (h - ph) / 2, pw.max(1) as u32, ph.max(1) as u32)
+fn log_display(cv: &sdl2::render::Canvas<Window>) {
+    let w = cv.window();
+    let mode = w.display_index().and_then(|i| w.subsystem().current_display_mode(i));
+    let screen = mode.map_or("inconnu".into(), |m| format!("{} x {} à {} Hz", m.w, m.h, m.refresh_rate));
+    let info = cv.info();
+    let vsync = info.flags & sdl2::sys::SDL_RendererFlags::SDL_RENDERER_PRESENTVSYNC as u32 != 0;
+    let (ow, oh) = cv.output_size().unwrap_or_default();
+    log(format!(
+        "Affichage : {}, écran {screen}, fenêtre {ow} x {oh}, synchronisation verticale {}",
+        info.name,
+        if vsync { "active" } else { "ABSENTE" }
+    ));
+}
+fn is_four(e: Expansion) -> bool {
+    matches!(e, Expansion::FourScore | Expansion::FamicomFour)
+}
+fn hz(r: Region) -> &'static str {
+    if r == Region::Ntsc { "60 Hz" } else { "50 Hz" }
 }
 
 impl App {
@@ -226,59 +353,75 @@ impl App {
         self.toast = Some((text.into(), Instant::now()));
     }
 
-    // --- Bibliothèque ---
+    // --- Partie ---
 
-    fn find_folder(&mut self) {
-        let own = self.cfg.get("dossier_jeux").map(PathBuf::from).filter(|p| p.is_dir());
-        let from_mesen = || {
-            let d = config::mesen_dir()?;
-            config::mesen_setting(&d, "GameFolder").map(PathBuf::from).filter(|p| p.is_dir())
-        };
-        if let Some(dir) = own.or_else(from_mesen) {
-            self.open_folder(&dir);
-        }
-    }
-    fn open_folder(&mut self, dir: &Path) {
-        self.games = library::scan(dir);
-        self.cfg.set("dossier_jeux", dir.display());
-        let last = self.cfg.get("dernier_jeu").map(PathBuf::from);
-        self.sel = self.games.iter().position(|g| Some(&g.path) == last.as_ref()).unwrap_or(0);
-    }
-    #[cfg(windows)]
-    fn ask_folder(&mut self) {
-        let mut d = rfd::FileDialog::new().set_title("Dossier de tes jeux NES");
-        if let Some(p) = self.cfg.get("dossier_jeux") {
-            d = d.set_directory(p);
-        }
-        if let Some(p) = d.pick_folder() {
-            self.open_folder(&p);
-        }
-    }
-    #[cfg(not(windows))]
-    fn ask_folder(&mut self) {
-        self.say("Glisse un dossier de jeux sur la fenêtre");
-    }
-
-    fn start(&mut self, path: &Path) {
+    /// Lance un jeu, au début ou depuis un emplacement.
+    fn start(&mut self, path: &Path, slot: Option<usize>) {
         self.leave_game();
-        match Session::load(&self.cfg, path, RATE as f64) {
-            Ok(s) => {
-                self.cfg.set("dernier_jeu", path.display());
-                self.pacer.set_fps(s.nes.region.fps());
-                if let Some(n) = &s.notice {
-                    self.toast = Some((n.clone(), Instant::now()));
-                }
-                self.lag_seen = 0;
-                self.session = Some(s);
-                self.menu_sel = 0;
-                self.resume();
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let s = match Session::load(&self.cfg, path, RATE as f64) {
+            Ok(s) => s,
+            Err(e) => {
+                log(format!("Ce jeu ne démarre pas : {name} ({e})"));
+                self.screen = Screen::Home;
+                return self.say(format!("{} : {e}", t("Ce jeu ne démarre pas", "This game does not start")));
             }
-            Err(e) => self.say(format!("Ce jeu ne démarre pas : {e}")),
+        };
+        let b = &s.nes.cart.board;
+        log(format!(
+            "Jeu : {name}, empreinte {:08X}, circuit {}.{}, programme {} Ko, dessins {} Ko, RAM {} Ko{}, {} d'après : {}{}",
+            s.id,
+            s.mapper,
+            b.submapper,
+            b.prg_len() / 1024,
+            b.chr_rom_len() / 1024,
+            b.wram_len() / 1024,
+            if b.battery { " avec pile" } else { "" },
+            hz(s.auto_region),
+            s.region_source,
+            if s.nes.region == s.auto_region { "" } else { " (vitesse changée par le joueur)" }
+        ));
+        self.cfg.set("dernier_jeu", path.display());
+        if let Some(n) = &s.notice {
+            log(n);
+            self.toast = Some((n.clone(), Instant::now()));
         }
+        self.run = Speedrun::new(&s.nes, &s.title, s.id, self.cfg.dir());
+        self.panel = panels::find(&s.title, s.id);
+        self.panel_on = false;
+        self.game_expansion = s.nes.expansion;
+        self.session = Some(s);
+        self.apply_multitap();
+        self.frame_no = 0;
+        self.jam_said = false;
+        self.sound_memory.clear();
+        self.input_memory.clear();
+        self.pause_sel = 0;
+        self.popup = None;
+        self.home.show_games();
+        if let Some(n) = slot {
+            self.load_slot(n);
+        }
+        self.resume();
     }
+    /// Quitte le jeu ; la partie est gardée pour pouvoir être reprise.
     fn leave_game(&mut self) {
+        self.playing.store(false, Ordering::Relaxed);
         self.flush();
-        self.session = None;
+        if self.session.is_some() {
+            self.report_perf();
+            if self.frame_no > 0 {
+                self.save_slot(0);
+            }
+        }
+        if let Some(mut p) = self.panel.take() {
+            p.free();
+        }
+        self.run = None;
+        if let Some(s) = self.session.take() {
+            log(format!("Fin de la partie : {}", s.title));
+            self.home.refresh_saves();
+        }
         if let Some(a) = &self.audio {
             a.pause();
             a.clear();
@@ -287,11 +430,13 @@ impl App {
     fn flush(&mut self) {
         self.flush_at = Instant::now();
         if let Some(Err(e)) = self.session.as_mut().map(Session::flush) {
+            log(&e);
             self.say(e);
         }
     }
     fn resume(&mut self) {
         self.screen = Screen::Playing;
+        self.playing.store(true, Ordering::Relaxed);
         self.mute = self.held;
         self.fps_count = (0, Instant::now(), 0.0);
         self.pacer.set_fps(self.session.as_ref().map_or(60.0, |s| s.nes.region.fps()));
@@ -301,105 +446,188 @@ impl App {
             a.resume();
         }
         self.audio_level = AUDIO_AHEAD;
+        self.perf = Perf::new();
+        self.perf.lag = self.session.as_ref().map_or(0, |s| s.nes.lag_frames);
+        self.perf.late = self.pacer.late;
     }
     fn pause(&mut self) {
         self.screen = Screen::Paused;
+        self.fast = false;
+        self.playing.store(false, Ordering::Relaxed);
+        self.report_perf();
         self.flush();
         if let Some(a) = &self.audio {
             a.pause();
         }
     }
+    fn go_home(&mut self) {
+        self.leave_game();
+        self.popup = None;
+        self.screen = Screen::Home;
+    }
+
+    fn frame_rgba(&self) -> Vec<u8> {
+        let Some(s) = &self.session else { return Vec::new() };
+        let px = s.nes.frame().iter().map(|p| self.palette[*p as usize]);
+        px.flat_map(|c| [(c >> 16) as u8, (c >> 8) as u8, c as u8, 255]).collect()
+    }
+    fn save_slot(&mut self, slot: usize) {
+        let image = self.frame_rgba();
+        let Some(s) = &mut self.session else { return };
+        match s.save_slot(slot, &image) {
+            Ok(p) => {
+                self.images.forget(&p);
+                if slot > 0 {
+                    log(format!("Partie enregistrée, emplacement {slot}"));
+                    self.say(format!("{} {slot}", t("Partie rangée dans la case", "Saved in slot")));
+                }
+            }
+            Err(e) => {
+                log(&e);
+                self.say(e);
+            }
+        }
+    }
+    fn load_slot(&mut self, slot: usize) -> bool {
+        let Some(s) = &mut self.session else { return false };
+        let r = s.load_slot(slot);
+        self.pacer.set_fps(s.nes.region.fps());
+        if let Some(r) = &mut self.run {
+            r.resync();
+        }
+        match &r {
+            Ok(()) => log(format!("Partie reprise, emplacement {slot}")),
+            Err(e) => {
+                log(format!("Reprise impossible, emplacement {slot} : {e}"));
+                self.say(format!("{} : {e}", t("Impossible de reprendre", "Could not resume")));
+            }
+        }
+        r.is_ok()
+    }
+
+    /// Multitap : celui que le jeu demande, aucun, ou un modèle imposé.
+    fn apply_multitap(&mut self) {
+        let base = self.game_expansion;
+        let want = match self.cfg.get("multitap").unwrap_or("auto") {
+            "non" if is_four(base) => Expansion::Standard,
+            "nes" => Expansion::FourScore,
+            "famicom" => Expansion::FamicomFour,
+            _ => base,
+        };
+        if let Some(s) = &mut self.session {
+            if s.nes.expansion != want {
+                s.nes.expansion = want;
+            }
+            log(format!("Accessoire : {want:?}"));
+        }
+    }
 
     // --- Commandes ---
 
-    fn event(&mut self, e: Event, cv: &mut Canvas<Window>) {
+    fn event(&mut self, e: Event) {
         match e {
             Event::Quit { .. } => self.quit = true,
             Event::DropFile { filename, .. } => {
                 let p = PathBuf::from(filename);
                 if p.is_dir() {
-                    self.leave_game();
-                    self.screen = Screen::Library;
+                    self.go_home();
                     self.open_folder(&p);
+                } else if covers::is_image(&p) {
+                    self.set_cover(&p);
                 } else {
-                    self.start(&p);
+                    self.start(&p, None);
                 }
             }
             Event::JoyDeviceAdded { which, .. } => {
                 if let Some(i) = self.input.plug(which, &self.cfg) {
                     let p = &self.input.pads[i];
-                    let (name, known) = (p.name(), p.known());
-                    if known {
-                        self.say(format!("Manette du joueur {} : {name}", i.min(1) + 1));
-                    } else if matches!(self.screen, Screen::Library) {
+                    let (name, known, player) = (p.name(), p.known(), p.player + 1);
+                    if !known && self.screen == Screen::Home && self.popup.is_none() {
                         // Manette inconnue : on demande tout de suite ses boutons.
-                        self.screen = Screen::PadSetup { pad: i, map: Vec::new(), wait: true };
-                    } else {
-                        self.say(format!("Nouvelle manette : {name} (menu, « Régler la manette »)"));
+                        self.popup = Some(Popup::setup(i));
+                    } else if !matches!(self.popup, Some(Popup::Pads { .. })) {
+                        self.say(format!("{} {player} : {name}", t("Joueur", "Player")));
                     }
                 }
             }
             Event::JoyDeviceRemoved { which, .. } => {
                 self.input.unplug(which);
-                if matches!(self.screen, Screen::PadSetup { .. }) {
-                    self.close_setup();
-                } else if matches!(self.screen, Screen::Playing) {
+                if matches!(self.popup, Some(Popup::Setup { .. })) {
+                    self.popup = None;
+                } else if self.screen == Screen::Playing {
                     self.pause();
                 }
-                self.say("Manette débranchée");
+                self.say(t("Manette débranchée", "Gamepad disconnected"));
             }
-            Event::Window { win_event: WindowEvent::Close, .. } => self.quit = true,
-            Event::MouseWheel { y, .. } if matches!(self.screen, Screen::Library) => self.scroll(-y * 3),
-            Event::KeyUp { keycode: Some(Keycode::Tab), .. } => self.fast = false,
-            Event::KeyDown { keycode: Some(k), keymod, repeat, .. } => self.key(k, keymod, repeat, cv),
-            Event::MouseButtonDown { mouse_btn: MouseButton::Left, clicks: 2, .. }
-                if matches!(self.screen, Screen::Library) =>
-            {
-                self.nav(Nav::Ok, cv)
-            }
-            _ => {}
-        }
-    }
-
-    fn key(&mut self, k: Keycode, keymod: Mod, repeat: bool, cv: &mut Canvas<Window>) {
-        if repeat {
-            return;
-        }
-        let alt = keymod.intersects(Mod::LALTMOD | Mod::RALTMOD);
-        match k {
-            Keycode::F11 => return self.toggle_fullscreen(cv),
-            Keycode::Return if alt => return self.toggle_fullscreen(cv),
-            Keycode::Tab => self.fast = matches!(self.screen, Screen::Playing),
-            Keycode::F3 => self.toggle_stats(),
-            Keycode::F5 if matches!(self.screen, Screen::Playing) => self.save_slot(0),
-            Keycode::F7 if matches!(self.screen, Screen::Playing) => {
-                self.load_slot(0);
-            }
-            Keycode::Escape => match self.screen {
-                Screen::Playing => self.pause(),
-                Screen::PadSetup { .. } => self.close_setup(),
-                _ => self.nav(Nav::Back, cv),
+            Event::Window { win_event, .. } => match win_event {
+                WindowEvent::Close => self.quit = true,
+                WindowEvent::DisplayChanged(_) => log_display(&self.g.cv),
+                WindowEvent::FocusLost => log("Fenêtre en arrière-plan"),
+                WindowEvent::FocusGained => log("Fenêtre au premier plan"),
+                WindowEvent::Minimized if self.screen == Screen::Playing => self.pause(),
+                _ => {}
             },
-            _ => {}
-        }
-        // Dans la liste, taper une lettre saute au premier jeu qui commence par elle.
-        if matches!(self.screen, Screen::Library) && !alt {
-            let name = k.name();
-            if name.len() == 1 && name.chars().all(char::is_alphanumeric) {
-                let c = name.to_lowercase();
-                let after = |i: &usize| self.games[*i].name.to_lowercase().starts_with(&c);
-                let n = self.games.len();
-                if let Some(i) = (self.sel + 1..n).chain(0..n.min(self.sel + 1)).find(after) {
-                    self.sel = i;
+            Event::RenderTargetsReset { .. } => {
+                log("Affichage : les images intermédiaires ont été perdues, je les redessine.");
+                self.video.targets_lost();
+            }
+            Event::RenderDeviceReset { .. } => {
+                log("Affichage : la carte graphique a été réinitialisée, je redessine tout.");
+                self.g.lost();
+                self.images.lost();
+                self.pads.lost();
+                if let Ok(v) = Video::new(&self.g) {
+                    self.video = v;
                 }
             }
+            Event::MouseWheel { y, .. } if y != 0 => self.wheel(-y),
+            Event::KeyUp { keycode: Some(Keycode::Tab), .. } => self.fast = false,
+            Event::KeyDown { keycode: Some(k), keymod, repeat: false, .. } => self.key(k, keymod),
+            Event::MouseButtonDown { mouse_btn: MouseButton::Left, x, y, .. } if self.menus_open() => {
+                let (x, y) = self.g.to_ui(x, y);
+                if let Some((_, a)) = self.clicks.iter().rev().find(|(r, _)| r.has(x, y)) {
+                    self.click(*a);
+                }
+            }
+            _ => {}
+        }
+    }
+    fn menus_open(&self) -> bool {
+        self.screen != Screen::Playing || self.popup.is_some()
+    }
+
+    fn key(&mut self, k: Keycode, keymod: Mod) {
+        let alt = keymod.intersects(Mod::LALTMOD | Mod::RALTMOD);
+        let playing = self.screen == Screen::Playing;
+        match k {
+            Keycode::F11 => self.toggle_fullscreen(),
+            Keycode::Return if alt => self.toggle_fullscreen(),
+            Keycode::Tab => self.fast = playing,
+            Keycode::F3 => self.toggle_stats(),
+            Keycode::F5 if playing => self.save_slot(1),
+            Keycode::F7 if playing => {
+                self.load_slot(1);
+            }
+            Keycode::F8 => self.report_defect(),
+            Keycode::Escape if playing => self.pause(),
+            Keycode::Escape => self.nav(Nav::Back),
+            _ if self.screen == Screen::Home && self.popup.is_none() && !alt => {
+                // Taper une lettre saute au premier jeu qui commence par elle.
+                let name = k.name();
+                if name.len() == 1 && name.chars().all(char::is_alphanumeric) {
+                    self.home.jump(&name.to_lowercase());
+                }
+            }
+            _ => {}
         }
     }
 
-    fn toggle_fullscreen(&mut self, cv: &mut Canvas<Window>) {
-        let on = cv.window().fullscreen_state() == FullscreenType::Off;
-        let _ = cv.window_mut().set_fullscreen(if on { FullscreenType::Desktop } else { FullscreenType::Off });
+    fn toggle_fullscreen(&mut self) {
+        let w = self.g.cv.window_mut();
+        let on = w.fullscreen_state() == FullscreenType::Off;
+        let _ = w.set_fullscreen(if on { FullscreenType::Desktop } else { FullscreenType::Off });
         self.cfg.set_flag("plein_ecran", on);
+        log_display(&self.g.cv);
     }
     fn toggle_stats(&mut self) {
         self.stats = !self.stats;
@@ -407,23 +635,33 @@ impl App {
     }
 
     /// Transforme les boutons tenus en impulsions, avec répétition des flèches.
-    fn navigate(&mut self, now: u16, cv: &mut Canvas<Window>) {
+    fn navigate(&mut self, now: u16) {
         let pressed = now & !self.held;
+        let released = self.held & !now;
         self.held = now;
         self.mute &= now;
-        if let Screen::PadSetup { .. } = self.screen {
-            return self.setup_step();
+        match self.popup {
+            Some(Popup::Setup { .. }) => return self.setup_step(),
+            Some(Popup::Pads { .. }) => return self.pads_step(),
+            _ => {}
         }
         if pressed & MENU != 0 {
+            self.select_armed = false;
             match self.screen {
                 Screen::Playing => self.pause(),
-                Screen::Paused => self.nav(Nav::Back, cv),
-                _ => {}
+                _ if self.popup.is_some() => self.nav(Nav::Back),
+                Screen::Paused => self.go_home(),
+                Screen::Home => {}
             }
             return;
         }
-        if matches!(self.screen, Screen::Playing) {
+        if self.screen == Screen::Playing {
             return;
+        }
+        let select = BTN_SELECT as u16;
+        self.select_armed |= pressed & select != 0;
+        if released & select != 0 && std::mem::take(&mut self.select_armed) {
+            return self.nav(Nav::Select);
         }
         let arrows = (BTN_UP | BTN_DOWN | BTN_LEFT | BTN_RIGHT) as u16;
         let clock = Instant::now();
@@ -431,7 +669,7 @@ impl App {
         if pressed & arrows != 0 {
             self.repeat_at = clock + Duration::from_millis(400);
         } else if now & arrows != 0 && clock >= self.repeat_at {
-            self.repeat_at = clock + Duration::from_millis(60);
+            self.repeat_at = clock + Duration::from_millis(110);
             fire |= now & arrows;
         }
         for (bit, nav) in [
@@ -444,179 +682,83 @@ impl App {
             (BTN_B, Nav::Back),
         ] {
             if fire & bit as u16 != 0 {
-                return self.nav(nav, cv);
+                return self.nav(nav);
             }
         }
     }
 
-    fn scroll(&mut self, by: i32) {
-        self.sel = (self.sel as i32 + by).clamp(0, self.games.len() as i32) as usize;
-    }
-
-    fn nav(&mut self, n: Nav, cv: &mut Canvas<Window>) {
-        match self.screen {
-            Screen::Library => match n {
-                Nav::Up if self.sel == 0 => self.sel = self.games.len(),
-                Nav::Down if self.sel == self.games.len() => self.sel = 0,
-                Nav::Up => self.scroll(-1),
-                Nav::Down => self.scroll(1),
-                Nav::Left => self.scroll(-10),
-                Nav::Right => self.scroll(10),
-                Nav::Ok => match self.games.get(self.sel) {
-                    Some(g) => {
-                        let p = g.path.clone();
-                        self.start(&p)
-                    }
-                    None => self.ask_folder(),
-                },
-                Nav::Back => {}
-            },
-            Screen::Paused => {
-                let items = self.items();
-                let at = self.menu_sel.min(items.len() - 1);
-                match n {
-                    Nav::Up => self.menu_sel = (at + items.len() - 1) % items.len(),
-                    Nav::Down => self.menu_sel = (at + 1) % items.len(),
-                    Nav::Back => self.resume(),
-                    Nav::Left => self.act(items[at], -1, cv),
-                    Nav::Right => self.act(items[at], 1, cv),
-                    Nav::Ok => self.act(items[at], 0, cv),
-                }
-            }
-            _ => {}
+    fn nav(&mut self, n: Nav) {
+        if self.popup.is_some() {
+            self.popup_nav(n);
+        } else if self.screen == Screen::Home {
+            self.home_nav(n);
+        } else if self.screen == Screen::Paused {
+            self.pause_nav(n);
         }
     }
-
-    // --- Menu de pause ---
-
-    fn items(&self) -> Vec<Item> {
-        let slot = self.slot();
-        let mut v = vec![Item::Resume, Item::Save(slot), Item::Load(slot), Item::Region];
-        if self.session.as_ref().is_some_and(|s| s.nes.cart.mapper.disk_sides() > 0) {
-            v.push(Item::Disk);
-        }
-        v.extend([Item::Fullscreen, Item::Volume, Item::Stats]);
-        if !self.input.pads.is_empty() {
-            v.push(Item::Pad);
-        }
-        v.extend([Item::Reset, Item::Quit]);
-        v
-    }
-    fn slot(&self) -> usize {
-        self.cfg.get("emplacement").and_then(|v| v.parse().ok()).unwrap_or(0).min(SLOTS - 1)
-    }
-
-    /// `dir` : 0 = validé, -1 / +1 = flèche gauche / droite.
-    fn act(&mut self, item: Item, dir: i32, cv: &mut Canvas<Window>) {
-        let step = |v: usize, n: usize| (v as i32 + if dir == 0 { 1 } else { dir }).rem_euclid(n as i32) as usize;
-        match item {
-            Item::Save(s) | Item::Load(s) if dir != 0 => self.cfg.set("emplacement", step(s, SLOTS)),
-            Item::Region => self.change_region(dir),
-            Item::Disk => {
-                let Some(s) = &mut self.session else { return };
-                let m = &mut s.nes.cart.mapper;
-                let n = m.disk_sides();
-                let next = step(m.disk_side().map_or(n, |x| x), n + 1);
-                m.set_disk_side((next < n).then_some(next));
-            }
-            Item::Volume => {
-                let v = self.volume as i32 + if dir < 0 { -10 } else { 10 };
-                self.volume = if dir == 0 && v > 100 { 0 } else { v.clamp(0, 100) as u32 };
-                self.cfg.set("volume", self.volume);
-            }
-            Item::Fullscreen => self.toggle_fullscreen(cv),
-            Item::Stats => self.toggle_stats(),
-            _ if dir != 0 => {}
-            Item::Resume => self.resume(),
-            Item::Save(s) => {
-                self.save_slot(s);
-                self.resume();
-            }
-            Item::Load(s) => {
-                if self.load_slot(s) {
-                    self.resume();
-                }
-            }
-            Item::Reset => {
-                if let Some(s) = &mut self.session {
-                    s.nes.reset();
-                }
-                self.resume();
-            }
-            Item::Pad => self.screen = Screen::PadSetup { pad: 0, map: Vec::new(), wait: true },
-            Item::Quit => {
-                self.leave_game();
-                self.screen = Screen::Library;
-            }
+    fn wheel(&mut self, y: i32) {
+        if self.popup.is_some() || self.screen == Screen::Paused {
+            self.nav(if y > 0 { Nav::Down } else { Nav::Up });
+        } else if self.screen == Screen::Home {
+            self.home_wheel(y);
         }
     }
-    fn change_region(&mut self, dir: i32) {
-        let Some(s) = &mut self.session else { return };
-        // Automatique, puis 60 Hz, puis 50 Hz.
-        let now = match library::region_choice(&self.cfg, s.id) {
-            None => 0,
-            Some(Region::Ntsc) => 1,
-            Some(_) => 2,
-        };
-        let next = (now + if dir < 0 { 2 } else { 1 }) % 3;
-        let key = format!("region.{:08X}", s.id);
-        let r = match next {
-            0 => {
-                self.cfg.remove(&key);
-                s.auto_region
-            }
-            1 => {
-                self.cfg.set(&key, "60");
-                Region::Ntsc
-            }
-            _ => {
-                self.cfg.set(&key, "50");
-                Region::Pal
-            }
-        };
-        s.nes.set_region(r);
-    }
-    fn save_slot(&mut self, slot: usize) {
-        let Some(s) = &mut self.session else { return };
-        let r = s.save_slot(slot);
-        self.say(r.map_or_else(|e| e, |_| format!("Partie enregistrée dans l'emplacement {}", slot + 1)));
-    }
-    fn load_slot(&mut self, slot: usize) -> bool {
-        let Some(s) = &mut self.session else { return false };
-        let r = s.load_slot(slot);
-        let ok = r.is_ok();
-        self.pacer.set_fps(s.nes.region.fps());
-        self.say(r.map_or_else(|e| format!("Impossible de reprendre : {e}"), |_| format!("Emplacement {} repris", slot + 1)));
-        ok
-    }
-
-    // --- Réglage de la manette ---
-
-    fn close_setup(&mut self) {
-        self.screen = if self.session.is_some() { Screen::Paused } else { Screen::Library };
-    }
-    fn setup_step(&mut self) {
-        let Screen::PadSetup { pad, map, wait } = &mut self.screen else { return };
-        let Some(p) = self.input.pads.get(*pad) else { return self.close_setup() };
-        match p.any() {
-            None => *wait = false,
-            Some(r) if !*wait && !map.contains(&r) => {
-                map.push(r);
-                *wait = true;
-            }
-            _ => {}
-        }
-        if map.len() == SETUP.len() {
-            let (i, map) = (*pad, std::mem::take(map));
-            self.input.customize(i, map, &mut self.cfg);
-            self.say("Manette réglée");
-            self.close_setup();
+    fn click(&mut self, a: Act) {
+        match a {
+            Act::None => {}
+            Act::Nav(n) => self.nav(n),
+            Act::Close => self.nav(Nav::Back),
+            Act::Menu(_) | Act::Card(_) | Act::Thumb(_) | Act::Slot(_) | Act::Folder => self.home_click(a),
+            _ => self.menu_click(a),
         }
     }
 
     // --- Jeu ---
 
-    fn play(&mut self, dt: f64, buttons: [u16; 2], mouse: (i32, i32, bool), cv: &Canvas<Window>) {
+    /// Note les à-coups : plus de deux battements d'écran entre deux images.
+    fn watch(&mut self, dt: f64) {
+        let expected = (1.0 / self.pacer.refresh()).max(1.0 / 61.0);
+        if self.fast || dt < expected * 1.9 || Instant::now() < self.perf.quiet_until {
+            return;
+        }
+        self.perf.hitches += 1;
+        self.perf.worst = self.perf.worst.max(dt);
+        // Un à-coup sur vingt au plus est détaillé quand ils se répètent.
+        if self.perf.hitches <= 5 || self.perf.hitches % 20 == 0 {
+            let ms = |s: f64| s * 1000.0;
+            log(format!(
+                "À-coup : {:.0} ms entre deux images (dessin {:.1} ms, attente de l'écran {:.1} ms, son d'avance {:.0} ms)",
+                ms(dt), ms(self.last_draw.0), ms(self.last_draw.1), self.audio_level / RATE as f64 * 1000.0
+            ));
+        }
+    }
+    fn report_perf(&mut self) {
+        let Some(s) = &self.session else { return };
+        let secs = self.perf.since.elapsed().as_secs_f64();
+        if self.perf.frames == 0 || secs < 2.0 {
+            return;
+        }
+        log(format!(
+            "Mesures sur {secs:.0} s : {:.2} images/s (console {:.2}), écran {:.2} Hz ({}), calcul {:.2} ms par image, {:.1} au pire, \
+             {} à-coups{}, {} images rattrapées, {} coupures de son, {} ralentissements du jeu lui-même",
+            self.perf.frames as f64 / secs,
+            s.nes.region.fps(),
+            self.pacer.refresh(),
+            if self.pacer.locked().is_some() { "calé" } else { "non calé" },
+            self.perf.emu.0 / self.perf.frames as f64 * 1000.0,
+            self.perf.emu.1 * 1000.0,
+            self.perf.hitches,
+            if self.perf.hitches > 0 { format!(" (jusqu'à {:.0} ms)", self.perf.worst * 1000.0) } else { String::new() },
+            self.pacer.late.wrapping_sub(self.perf.late),
+            self.perf.dry,
+            s.nes.lag_frames.saturating_sub(self.perf.lag),
+        ));
+        let quiet = self.perf.quiet_until;
+        self.perf = Perf { lag: s.nes.lag_frames, late: self.pacer.late, quiet_until: quiet, ..Perf::new() };
+    }
+
+    fn play(&mut self, dt: f64, mouse: (i32, i32, bool)) {
+        let gun = self.gun(mouse);
         let Some(s) = &mut self.session else { return };
         let frames = if self.fast { 6 } else { self.pacer.frames(dt) };
         // Remplissage de la file du son, lissé car la carte la vide par paquets.
@@ -627,14 +769,42 @@ impl App {
         let trim = ((self.audio_level - AUDIO_AHEAD) / AUDIO_AHEAD * 0.01).clamp(-0.005, 0.005);
         s.nes.apu.blip.set_speed(self.pacer.speed() * (1.0 + trim));
 
+        let timing = self.cfg.flag("speedrun", false);
+        let mut message = None;
         let mut sound = Vec::with_capacity(2048);
         for _ in 0..frames {
-            s.nes.pads[0] = (buttons[0] & !self.mute) as u8;
-            s.nes.pads[1] = (buttons[1] & !self.mute) as u8;
-            s.nes.gun = gun(cv, mouse);
+            for (i, b) in self.buttons.iter().enumerate() {
+                let b = b & !self.mute & 0xFF;
+                if s.nes.pads[i] as u16 != b {
+                    s.nes.pads[i] = b as u8;
+                    self.input_memory.push_back((self.frame_no, i, b));
+                }
+            }
+            s.nes.gun = gun;
+            let begin = Instant::now();
             s.nes.run_frame();
+            let took = begin.elapsed().as_secs_f64();
+            self.perf.emu.0 += took;
+            self.perf.emu.1 = self.perf.emu.1.max(took);
             s.nes.apu.blip.read(&mut sound);
+            self.frame_no += 1;
+            if let Some(r) = self.run.as_mut().filter(|_| timing) {
+                message = r.frame(&s.nes).or(message);
+            }
         }
+        self.perf.frames += frames;
+        if s.nes.cpu.jammed && !self.jam_said {
+            self.jam_said = true;
+            log(format!("Le processeur du jeu s'est bloqué, adresse {:04X}, image {}", s.nes.cpu.pc, self.frame_no));
+        }
+        let old = self.frame_no.saturating_sub(MEMORY_SECONDS as u64 * 60);
+        while self.input_memory.front().is_some_and(|m| m.0 < old) {
+            self.input_memory.pop_front();
+        }
+        self.sound_memory.extend(&sound);
+        let extra = self.sound_memory.len().saturating_sub(MEMORY_SECONDS * RATE as usize);
+        self.sound_memory.drain(..extra);
+
         if let Some(a) = &self.audio {
             let queued = a.size() as f64 / 4.0;
             if queued > 4.0 * AUDIO_AHEAD {
@@ -646,6 +816,7 @@ impl App {
                 // La file est presque vide : un court silence vaut mieux que des craquements répétés.
                 let _ = a.queue_audio(&vec![0.0; (AUDIO_AHEAD - queued) as usize]);
                 self.audio_level = AUDIO_AHEAD;
+                self.perf.dry += 1;
             }
             if frames > 0 && !(self.fast && queued > AUDIO_AHEAD) {
                 let gain = (self.volume as f32 / 100.0).powi(2) * 1.3;
@@ -654,245 +825,142 @@ impl App {
             }
         }
         if frames > 0 {
-            let pal = &self.palette;
-            let frame = s.nes.frame();
-            let _ = self.frame_tex.with_lock(None, |buf: &mut [u8], pitch: usize| {
-                for (row, line) in frame.chunks_exact(WIDTH).zip(buf.chunks_mut(pitch)) {
-                    for (p, out) in row.iter().zip(line.chunks_exact_mut(4)) {
-                        out.copy_from_slice(&(pal[*p as usize] | 0xFF00_0000).to_ne_bytes());
-                    }
-                }
-            });
+            self.video.upload(s.nes.frame(), &self.palette);
         }
+        if let Some(m) = message {
+            self.say(m);
+        }
+        self.update_panel();
         self.fps_count.0 += frames;
-        let t = self.fps_count.1.elapsed().as_secs_f64();
-        if t >= 1.0 {
-            self.fps_count = (0, Instant::now(), self.fps_count.0 as f64 / t);
-            self.pacer.set_refresh(refresh_rate(cv.window()));
+        let secs = self.fps_count.1.elapsed().as_secs_f64();
+        if secs >= 1.0 {
+            self.fps_count = (0, Instant::now(), self.fps_count.0 as f64 / secs);
+            self.pacer.set_refresh(refresh_rate(self.g.cv.window()));
+        }
+        if self.perf.since.elapsed() > Duration::from_secs(60) {
+            self.report_perf();
         }
         if self.flush_at.elapsed() > Duration::from_secs(5) {
             self.flush();
         }
     }
 
+    /// Les panneaux lisent la mémoire du jeu dix fois par seconde, plus souvent quand ils bougent.
+    fn update_panel(&mut self) {
+        let (Some(p), Some(s)) = (&mut self.panel, &self.session) else { return };
+        let wait = if p.animated() { 33 } else { 100 };
+        if self.panel_at.elapsed() >= Duration::from_millis(wait) {
+            self.panel_at = Instant::now();
+            self.panel_on = p.update(&s.nes, &self.palette, &mut self.cfg);
+            self.video.panel_stale = true;
+        }
+    }
+
+    /// Pistolet : la souris vise, le clic gauche tire.
+    fn gun(&self, (x, y, trigger): (i32, i32, bool)) -> Gun {
+        let ((w, h), (lw, lh)) = (self.g.size(), self.g.cv.window().size());
+        // La souris est donnée en points de fenêtre, l'image en pixels.
+        let (x, y) = (x as f32 * w / lw.max(1) as f32, y as f32 * h / lh.max(1) as f32);
+        let r = video::Mode::of(&self.cfg).picture(w, h);
+        let pos = r.has(x, y).then(|| {
+            (((x - r.x) / r.w * WIDTH as f32) as u16, ((y - r.y) / r.h * HEIGHT as f32) as u16)
+        });
+        Gun { pos, trigger }
+    }
+
+    /// Range tout ce qui permet de revoir le problème : image, son, boutons et partie.
+    fn report_defect(&mut self) {
+        let image = self.frame_rgba();
+        let Some(s) = &mut self.session else {
+            log("Défaut signalé par le joueur sur l'accueil.");
+            return self.say(t("Noté dans le journal", "Written in the log"));
+        };
+        log(format!("DÉFAUT signalé par le joueur : {}, image {}", s.title, self.frame_no));
+        let mut notes = format!(
+            "{}\nEmpreinte {:08X}, circuit {}, {}\nImage {}, accessoire {:?}\n",
+            s.title, s.id, s.mapper, hz(s.nes.region), self.frame_no, s.nes.expansion
+        );
+        let c = &s.nes.cpu;
+        notes += &format!("Processeur : PC {:04X} A {:02X} X {:02X} Y {:02X} SP {:02X} P {:02X}\n", c.pc, c.a, c.x, c.y, c.sp, c.p);
+        notes += &format!(
+            "Images/s : {:.1}, écran {:.2} Hz, son d'avance {:.0} ms\n\nBoutons des {MEMORY_SECONDS} dernières secondes :\n",
+            self.fps_count.2, self.pacer.refresh(), self.audio_level / RATE as f64 * 1000.0
+        );
+        for (f, player, b) in &self.input_memory {
+            notes += &format!("image {f} (il y a {}), joueur {} : {}\n", self.frame_no - f, player + 1, input::names(*b));
+        }
+        let sound = self.sound_memory.iter().copied().collect();
+        let name = journal::report(journal::Report { notes, image, sound, state: s.nes.save_state() });
+        match name {
+            Some(n) => self.say(format!("{} : {n}", t("Défaut enregistré", "Problem saved"))),
+            None => self.say(t("Défaut non enregistré", "Problem not saved")),
+        }
+    }
+
     // --- Dessin ---
 
-    fn draw(&mut self, cv: &mut Canvas<Window>) {
-        cv.set_draw_color(if matches!(self.screen, Screen::Library | Screen::PadSetup { .. }) { BACK } else { Color::BLACK });
-        cv.clear();
-        let (w, h) = cv.output_size().map_or((960, 720), |(w, h)| (w as i32, h as i32));
-        let u = (h.min(w * 3 / 4) as f32 / 36.0).max(10.0) as u32;
-        match &self.screen {
-            Screen::Library => self.draw_library(cv, w, h, u),
-            Screen::Playing => {
-                self.draw_game(cv, w, h);
-                if self.stats {
-                    self.draw_stats(cv, u);
-                }
-            }
-            Screen::Paused => {
-                self.draw_game(cv, w, h);
-                self.draw_menu(cv, w, h, u);
-            }
-            Screen::PadSetup { .. } => self.draw_setup(cv, w, h, u),
-        }
-        if let Some((text, at)) = self.toast.take() {
-            if at.elapsed() < Duration::from_secs(4) {
-                let size = u * 4 / 5;
-                let lines = self.ui.wrap(&text, size, w * 4 / 5);
-                let tall = lines.len() as i32 * size as i32 * 3 / 2 + u as i32;
-                let wide = lines.iter().map(|l| self.ui.width(l, size)).max().unwrap_or(0) + 2 * u as i32;
-                let top = h - tall - 3 * u as i32;
-                fill(cv, (w - wide) / 2, top, wide, tall, BAR);
-                for (i, l) in lines.iter().enumerate() {
-                    self.ui.text_center(cv, w / 2, top + u as i32 / 2 + i as i32 * size as i32 * 3 / 2, size, INK, l);
-                }
-                self.toast = Some((text, at));
-            }
-        }
-    }
-
-    /// Agrandit d'abord d'un facteur entier sans lisser, puis ajuste à la taille finale :
-    /// les pixels restent nets et tous de la même largeur.
-    fn draw_game(&mut self, cv: &mut Canvas<Window>, w: i32, h: i32) {
-        let dest = picture(w, h);
-        let k = dest.height().div_ceil(HEIGHT as u32).clamp(1, 8);
-        if self.big_tex.as_ref().map(|b| b.0) != Some(k) {
-            let t = self.creator.create_texture_target(PixelFormatEnum::ARGB8888, WIDTH as u32 * k, HEIGHT as u32 * k);
-            self.big_tex = t.ok().map(|t| (k, t));
-        }
-        let src = &self.frame_tex;
-        if let Some((_, big)) = &mut self.big_tex {
-            let _ = cv.with_texture_canvas(big, |c| {
-                let _ = c.copy(src, None, None);
-            });
-            let _ = cv.copy(big, None, dest);
+    fn draw(&mut self, dt: f64) {
+        self.clicks.clear();
+        self.images.poll(&self.g);
+        self.g.clip(None);
+        self.g.cv.set_draw_color(sdl2::pixels::Color::BLACK);
+        self.g.cv.clear();
+        if self.screen == Screen::Home {
+            self.home_tick(dt);
+            self.draw_home();
         } else {
-            let _ = cv.copy(src, None, dest);
+            self.draw_game();
+            if self.screen == Screen::Paused && self.popup.is_none() {
+                self.draw_pause();
+            }
         }
+        if self.popup.is_some() {
+            self.draw_popup();
+        }
+        if self.stats && self.screen != Screen::Home {
+            self.draw_stats();
+        }
+        self.draw_toast();
     }
 
-    fn draw_library(&mut self, cv: &mut Canvas<Window>, w: i32, h: i32, u: u32) {
-        let g = u as i32;
-        self.ui.text(cv, 2 * g, g * 3 / 2, u * 3 / 2, INK, "PoypoyNES");
-        let count = match self.games.len() {
-            0 => String::new(),
-            1 => "1 jeu".into(),
-            n => format!("{n} jeux"),
-        };
-        self.ui.text_right(cv, w - 2 * g, 2 * g, u * 4 / 5, DIM, &count);
-
-        let (top, row) = (5 * g, g * 2);
-        let bottom = h - 3 * g;
-        let shown = ((bottom - top) / row).max(1) as usize;
-        let total = self.games.len() + 1;
-        let first = self.sel.saturating_sub(shown / 2).min(total.saturating_sub(shown));
-        if self.games.is_empty() {
-            let text = "Aucun jeu pour l'instant. Choisis le dossier de tes jeux NES, ou glisse un jeu sur cette fenêtre.";
-            for (i, l) in self.ui.wrap(text, u, w - 4 * g).iter().enumerate() {
-                self.ui.text(cv, 2 * g, top + 3 * g + i as i32 * g * 3 / 2, u, DIM, l);
-            }
+    fn draw_toast(&mut self) {
+        let Some((text, at)) = self.toast.take() else { return };
+        if at.elapsed() > Duration::from_millis(3500) {
+            return;
         }
-        for (line, i) in (first..total.min(first + shown)).enumerate() {
-            let y = top + line as i32 * row;
-            let on = i == self.sel;
-            if on {
-                fill(cv, g, y, w - 2 * g, row, BAR);
-                fill(cv, g, y, g / 4, row, ACCENT);
-            }
-            let ty = y + g * 2 / 5;
-            let ink = if on { INK } else { Color::RGB(0xBC, 0xBE, 0xC6) };
-            match self.games.get(i) {
-                Some(e) => {
-                    let (name, folder) = (e.name.clone(), e.folder.clone());
-                    let folder = self.ui.fit(&folder, u * 3 / 4, w / 4);
-                    let fw = self.ui.width(&folder, u * 3 / 4);
-                    self.ui.text_right(cv, w - 2 * g, ty + g / 8, u * 3 / 4, DIM, &folder);
-                    let name = self.ui.fit(&name, u, w - 5 * g - fw);
-                    self.ui.text(cv, 2 * g, ty, u, ink, &name);
-                }
-                None => self.ui.text(cv, 2 * g, ty, u, if on { INK } else { DIM }, "Choisir un autre dossier de jeux…"),
-            }
+        let (w, _) = self.g.ui_view();
+        let lines = gfx::wrap(&text, ((w - 100.0) / 13.0) as usize, 3);
+        let wide = lines.iter().map(|l| gfx::width(l, 13.0)).fold(0.0, f32::max) + 48.0;
+        // En jeu, tout en haut pour ne pas cacher le menu.
+        let y = if self.screen == Screen::Home { home::TOP + 14.0 } else { 6.0 };
+        let r = R::new((w - wide) / 2.0, y, wide, 24.0 + lines.len() as f32 * 20.0);
+        self.g.round(r, 22.0, gfx::DARK);
+        for (i, l) in lines.iter().enumerate() {
+            self.g.center(l, w / 2.0, r.y + 15.0 + i as f32 * 20.0, 13.0, gfx::WHITE);
         }
-        if total > shown {
-            let track = shown as i32 * row;
-            let bar = (track * shown as i32 / total as i32).max(g);
-            let at = (track - bar) * first as i32 / (total - shown) as i32;
-            fill(cv, w - g * 2 / 3, top + at, g / 4, bar, DIM);
-        }
-        self.ui.text(
-            cv,
-            2 * g,
-            h - 2 * g,
-            u * 3 / 4,
-            DIM,
-            "A ou Entrée : jouer    ·    Select + Start ou Échap : menu du jeu    ·    F11 : plein écran",
-        );
-    }
-
-    fn draw_menu(&mut self, cv: &mut Canvas<Window>, w: i32, h: i32, u: u32) {
-        cv.set_blend_mode(sdl2::render::BlendMode::Blend);
-        fill(cv, 0, 0, w, h, Color::RGBA(0, 0, 0, 150));
-        cv.set_blend_mode(sdl2::render::BlendMode::None);
-        let g = u as i32;
-        let items = self.items();
-        let full = cv.window().fullscreen_state() != FullscreenType::Off;
-        let Some(s) = &self.session else { return };
-        let pw = (g * 30).min(w - 2 * g);
-        let ph = (items.len() as i32 * 2 + 7) * g;
-        let (x, y) = ((w - pw) / 2, ((h - ph) / 2).max(0));
-        fill(cv, x, y, pw, ph, BACK);
-        let title = self.ui.fit(&s.title, u, pw - 2 * g);
-        self.ui.text(cv, x + g, y + g, u, INK, &title);
-        let hz = |r: Region| if r == Region::Ntsc { "60 Hz" } else { "50 Hz" };
-        let info = format!("{}, d'après : {}. Circuit n° {}.", hz(s.auto_region), s.region_source, s.mapper);
-        self.ui.text(cv, x + g, y + g * 5 / 2, u * 7 / 10, DIM, &info);
-        let at = self.menu_sel.min(items.len() - 1);
-        for (i, item) in items.iter().enumerate() {
-            let ry = y + g * 9 / 2 + i as i32 * 2 * g;
-            if i == at {
-                fill(cv, x, ry, pw, 2 * g, BAR);
-                fill(cv, x, ry, g / 4, 2 * g, ACCENT);
-            }
-            let on_off = |b: bool| if b { "oui" } else { "non" }.to_string();
-            let (label, value) = match item {
-                Item::Resume => ("Reprendre", String::new()),
-                Item::Save(n) => ("Enregistrer la partie", format!("‹ {} › {}", n + 1, s.slot_label(*n))),
-                Item::Load(n) => ("Charger la partie", format!("‹ {} › {}", n + 1, s.slot_label(*n))),
-                Item::Region => (
-                    "Vitesse",
-                    match library::region_choice(&self.cfg, s.id) {
-                        None => format!("‹ automatique, {} ›", hz(s.auto_region)),
-                        Some(Region::Ntsc) => "‹ 60 Hz (US et Japon) ›".into(),
-                        Some(_) => "‹ 50 Hz (Europe) ›".into(),
-                    },
-                ),
-                Item::Disk => {
-                    let side = s.nes.cart.mapper.disk_side();
-                    let name = side.map_or("éjectée".into(), |n| format!("{}, face {}", n / 2 + 1, if n % 2 == 0 { 'A' } else { 'B' }));
-                    ("Disquette", format!("‹ {name} ›"))
-                }
-                Item::Fullscreen => ("Plein écran", on_off(full)),
-                Item::Volume => ("Volume", format!("‹ {} % ›", self.volume)),
-                Item::Stats => ("Afficher les mesures", on_off(self.stats)),
-                Item::Pad => ("Régler la manette", String::new()),
-                Item::Reset => ("Redémarrer le jeu", String::new()),
-                Item::Quit => ("Retour à la liste des jeux", String::new()),
-            };
-            self.ui.text(cv, x + g, ry + g * 2 / 5, u, INK, label);
-            self.ui.text_right(cv, x + pw - g, ry + g * 2 / 5, u, DIM, &value);
-        }
-    }
-
-    fn draw_setup(&mut self, cv: &mut Canvas<Window>, w: i32, h: i32, u: u32) {
-        let Screen::PadSetup { pad, map, .. } = &self.screen else { return };
-        let name = self.input.pads.get(*pad).map(|p| p.name()).unwrap_or_default();
-        let g = u as i32;
-        let done = map.len().min(SETUP.len() - 1);
-        self.ui.text_center(cv, w / 2, h / 2 - 7 * g, u, DIM, &format!("Réglage de la manette : {name}"));
-        self.ui.text_center(cv, w / 2, h / 2 - 4 * g, u, INK, "Appuie sur");
-        self.ui.text_center(cv, w / 2, h / 2 - 2 * g, u * 3, INK, SETUP[done].0);
-        let step = format!("{} sur {}", done + 1, SETUP.len());
-        self.ui.text_center(cv, w / 2, h / 2 + 3 * g, u * 4 / 5, DIM, &step);
-        self.ui.text_center(cv, w / 2, h - 3 * g, u * 4 / 5, DIM, "Échap : annuler et garder les boutons actuels");
+        self.toast = Some((text, at));
     }
 
     /// De quoi savoir d'où vient un ralentissement : du jeu, du PC ou de l'écran.
-    fn draw_stats(&mut self, cv: &mut Canvas<Window>, u: u32) {
+    fn draw_stats(&mut self) {
         let Some(s) = &self.session else { return };
         let screen = match self.pacer.locked() {
-            Some(1) => "calé sur l'écran".to_string(),
-            Some(k) => format!("1 image tous les {k} battements"),
-            None => "indépendant de l'écran".to_string(),
+            Some(1) => t("calé", "locked").to_string(),
+            Some(k) => format!("1/{k}"),
+            None => t("libre", "free").to_string(),
         };
         let lines = [
-            format!("Jeu : {:.1} images/s (console : {:.2})", self.fps_count.2, s.nes.region.fps()),
-            format!("Écran : {:.2} Hz, {screen}", self.pacer.refresh()),
-            format!("Son : {:.0} ms d'avance", self.audio_level / RATE as f64 * 1000.0),
-            format!("Ralentissements du jeu lui-même : {}", s.nes.lag_frames),
-            format!("Retards du PC : {}", self.pacer.late),
+            format!("{} {:.1}/{:.2}", t("JEU", "GAME"), self.fps_count.2, s.nes.region.fps()),
+            format!("{} {:.2} Hz {screen}", t("ÉCRAN", "SCREEN"), self.pacer.refresh()),
+            format!("{} {:.0} ms", t("SON", "SOUND"), self.audio_level / RATE as f64 * 1000.0),
+            format!("{} {}", t("LENTEURS DU JEU", "GAME LAG"), s.nes.lag_frames),
+            format!("{} {}", t("RETARDS DU PC", "PC DELAYS"), self.pacer.late),
         ];
-        let size = u * 7 / 10;
-        let (g, step) = (u as i32, size as i32 * 3 / 2);
-        let wide = lines.iter().map(|l| self.ui.width(l, size)).max().unwrap_or(0);
-        fill(cv, 0, 0, wide + g, step * lines.len() as i32 + g / 2, BACK);
+        self.g.ui_view();
+        let wide = lines.iter().map(|l| gfx::width(l, 9.0)).fold(0.0, f32::max);
+        self.g.fill(R::new(0.0, 0.0, wide + 20.0, 16.0 + lines.len() as f32 * 15.0), 0xD014_161C);
         for (i, l) in lines.iter().enumerate() {
-            self.ui.text(cv, g / 2, g / 4 + i as i32 * step, size, INK, l);
+            self.g.text(l, 10.0, 10.0 + i as f32 * 15.0, 9.0, gfx::WHITE);
         }
     }
-}
-
-/// Pistolet : la souris vise, le clic gauche tire.
-fn gun(cv: &Canvas<Window>, (x, y, trigger): (i32, i32, bool)) -> Gun {
-    let (Ok((w, h)), (lw, lh)) = (cv.output_size(), cv.window().size()) else { return Gun::default() };
-    // La souris est donnée en points de fenêtre, l'image en pixels.
-    let (x, y) = (x * w as i32 / lw.max(1) as i32, y * h as i32 / lh.max(1) as i32);
-    let r = picture(w as i32, h as i32);
-    let inside = r.contains_point((x, y));
-    let pos = inside.then(|| {
-        let px = (x - r.x()) * WIDTH as i32 / r.width() as i32;
-        let py = (y - r.y()) * HEIGHT as i32 / r.height() as i32;
-        (px as u16, py as u16)
-    });
-    Gun { pos, trigger }
 }

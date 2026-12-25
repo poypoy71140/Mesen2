@@ -1,0 +1,734 @@
+//! Fenêtres au-dessus de l'accueil ou du jeu : affichage, options, manettes, journal,
+//! et menu de pause.
+
+use crate::config::Config;
+use crate::gfx::{self, cut, Gfx, BACK, BAND, BODY, BODY_SHADE, DARK, LIT, PANEL, R, RED, SLOT, VEIL, WHITE};
+use crate::input::{Map, FIRST_OPTIONAL, SETUP};
+use crate::journal::{self, log};
+use crate::lang::{t, yes_no};
+use crate::library::{self, SLOTS};
+use crate::pads::Key;
+use crate::video::{Mode, MODES};
+use crate::{hz, is_four, Act, App, Nav, Screen};
+use nes_core::Region;
+use sdl2::video::FullscreenType;
+use std::time::Instant;
+
+pub enum Popup {
+    /// Rang choisi ; le dernier est le cadre.
+    Display(usize),
+    Options(usize),
+    /// Bouton tenu sur chaque manette, et depuis quand.
+    Pads { held: Vec<(u32, Option<Key>, Instant)>, ready: bool },
+    /// Réglage : manette, réponses déjà données, attente du relâchement, message.
+    Setup { pad: usize, map: Map, wait: bool, error: bool, back: bool },
+    /// Première ligne montrée ; `None` suit la fin.
+    Journal(Option<usize>),
+}
+
+impl Popup {
+    pub fn display(cfg: &Config) -> Popup {
+        Popup::Display(MODES.iter().position(|m| *m == Mode::of(cfg)).unwrap_or(0))
+    }
+    pub fn pads() -> Popup {
+        Popup::Pads { held: Vec::new(), ready: false }
+    }
+    pub fn setup(pad: usize) -> Popup {
+        Popup::Setup { pad, map: Vec::new(), wait: true, error: false, back: false }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Item {
+    Resume,
+    Save,
+    Load,
+    Region,
+    Disk,
+    Display,
+    Volume,
+    Fullscreen,
+    Multitap,
+    ShowPads,
+    Pads,
+    Speedrun,
+    Stats,
+    Covers,
+    Journal,
+    Defect,
+    Reset,
+    Home,
+    Quit,
+}
+
+const OPTIONS: [Item; 9] = [
+    Item::Volume,
+    Item::Fullscreen,
+    Item::Multitap,
+    Item::ShowPads,
+    Item::Pads,
+    Item::Speedrun,
+    Item::Covers,
+    Item::Stats,
+    Item::Journal,
+];
+const HOLD: f32 = 1.0;
+
+/// Une ligne de menu : nom, et valeur qui change avec gauche et droite.
+fn draw_rows(g: &mut Gfx, clicks: &mut Vec<(R, Act)>, rows: &[(String, String)], at: usize, area: R, step: f32) {
+    for (i, (label, value)) in rows.iter().enumerate() {
+        let r = R::new(area.x, area.y + i as f32 * step, area.w, step - 5.0);
+        let on = i == at;
+        g.round(r, 5.0, if on { RED } else { WHITE });
+        let ink = if on { WHITE } else { DARK };
+        let y = r.cy() - 6.0;
+        g.text(label, r.x + 16.0, y, 12.0, ink);
+        let room = ((r.w - 48.0 - gfx::width(label, 12.0)) / 11.0).max(4.0) as usize;
+        g.right(&cut(value, room), r.right() - 16.0, y + 0.5, 11.0, if on { WHITE } else { BAND });
+        clicks.push((r, Act::Row(i)));
+    }
+}
+
+impl App {
+    // --- Lignes communes au menu de pause et aux options ---
+
+    fn pause_items(&self) -> Vec<Item> {
+        let mut v = vec![Item::Resume, Item::Save, Item::Load, Item::Region];
+        if self.session.as_ref().is_some_and(|s| s.nes.cart.mapper.disk_sides() > 0) {
+            v.push(Item::Disk);
+        }
+        v.extend([Item::Display, Item::Volume, Item::Multitap, Item::ShowPads, Item::Pads]);
+        if self.run.is_some() {
+            v.push(Item::Speedrun);
+        }
+        v.extend([Item::Stats, Item::Defect, Item::Reset, Item::Home, Item::Quit]);
+        v
+    }
+    fn slot(&self) -> usize {
+        self.cfg.get("emplacement").and_then(|v| v.parse().ok()).unwrap_or(1).clamp(1, SLOTS)
+    }
+
+    fn row(&self, item: Item) -> (String, String) {
+        let choice = |v: String| format!("‹ {v} ›");
+        let s = self.session.as_ref();
+        let slot = |app: &App| {
+            let n = app.slot();
+            choice(format!("{n} : {}", s.map(|s| s.slot_label(n)).unwrap_or_default()))
+        };
+        let (label, value) = match item {
+            Item::Resume => (t("Reprendre", "Resume"), String::new()),
+            Item::Save => (t("Enregistrer la partie", "Save"), slot(self)),
+            Item::Load => (t("Charger la partie", "Load"), slot(self)),
+            Item::Region => {
+                let auto = s.map_or("", |s| hz(s.auto_region));
+                let v = match s.and_then(|s| library::region_choice(&self.cfg, s.id)) {
+                    None => format!("{} {auto}", t("auto :", "auto:")),
+                    Some(Region::Ntsc) => "60 Hz".into(),
+                    Some(_) => "50 Hz".into(),
+                };
+                (t("Vitesse", "Speed"), choice(v))
+            }
+            Item::Disk => {
+                let side = s.and_then(|s| s.nes.cart.mapper.disk_side());
+                let v = side.map_or(t("éjectée", "ejected").into(), |n| {
+                    format!("{}, face {}", n / 2 + 1, if n % 2 == 0 { 'A' } else { 'B' })
+                });
+                (t("Disquette", "Disk"), choice(v))
+            }
+            Item::Display => (t("Affichage", "Display"), choice(mode_name(Mode::of(&self.cfg)).0.into())),
+            Item::Volume => ("Volume", choice(format!("{} %", self.volume))),
+            Item::Fullscreen => {
+                (t("Plein écran", "Full screen"), yes_no(self.g.cv.window().fullscreen_state() != FullscreenType::Off).into())
+            }
+            Item::Multitap => ("Multitap", choice(self.multitap_name())),
+            Item::ShowPads => (t("Manettes à l'écran", "Show gamepads"), yes_no(self.cfg.flag("manettes_ecran", false)).into()),
+            Item::Pads => (t("Voir et régler les manettes", "Gamepads"), String::new()),
+            Item::Speedrun => (t("Chrono speedrun", "Speedrun timer"), yes_no(self.cfg.flag("speedrun", false)).into()),
+            Item::Stats => (t("Afficher les mesures", "Show statistics"), yes_no(self.stats).into()),
+            Item::Covers => (t("Télécharger les jaquettes", "Download box art"), yes_no(self.cfg.flag("jaquettes_auto", true)).into()),
+            Item::Journal => (t("Journal", "Log"), String::new()),
+            Item::Defect => (t("Signaler un défaut", "Report a problem"), "F8".into()),
+            Item::Reset => (t("Redémarrer le jeu", "Reset the game"), String::new()),
+            Item::Home => (t("Accueil", "Home screen"), String::new()),
+            Item::Quit => (t("Quitter PoypoyNES", "Quit PoypoyNES"), String::new()),
+        };
+        (label.to_string(), value)
+    }
+    fn multitap_name(&self) -> String {
+        match self.cfg.get("multitap").unwrap_or("auto") {
+            "non" => t("non, 2 joueurs", "off, 2 players").into(),
+            "nes" => t("NES, 4 joueurs", "NES, 4 players").into(),
+            "famicom" => t("Famicom, 4 joueurs", "Famicom, 4 players").into(),
+            _ if self.session.is_none() => "auto".into(),
+            _ if is_four(self.game_expansion) => t("auto : 4 joueurs", "auto: 4 players").into(),
+            _ => t("auto : 2 joueurs", "auto: 2 players").into(),
+        }
+    }
+
+    /// `dir` : 0 = validé, -1 / +1 = flèche gauche / droite.
+    fn act(&mut self, item: Item, dir: i32) {
+        let step = |v: usize, n: usize| (v as i32 + if dir == 0 { 1 } else { dir }).rem_euclid(n as i32) as usize;
+        match item {
+            Item::Save | Item::Load if dir != 0 => self.cfg.set("emplacement", step(self.slot() - 1, SLOTS) + 1),
+            Item::Region => self.change_region(dir),
+            Item::Disk => {
+                let Some(s) = &mut self.session else { return };
+                let m = &mut s.nes.cart.mapper;
+                let n = m.disk_sides();
+                let next = step(m.disk_side().unwrap_or(n), n + 1);
+                m.set_disk_side((next < n).then_some(next));
+                log(format!("Disquette : {}", if next < n { format!("face {}", next + 1) } else { "éjectée".into() }));
+            }
+            Item::Display => {
+                let at = MODES.iter().position(|m| *m == Mode::of(&self.cfg)).unwrap_or(0);
+                self.cfg.set("affichage", MODES[step(at, MODES.len())].key());
+            }
+            Item::Volume => {
+                let v = self.volume as i32 + if dir < 0 { -10 } else { 10 };
+                self.volume = if dir == 0 && v > 100 { 0 } else { v.clamp(0, 100) as u32 };
+                self.cfg.set("volume", self.volume);
+            }
+            Item::Fullscreen => self.toggle_fullscreen(),
+            Item::Multitap => {
+                const KEYS: [&str; 4] = ["auto", "non", "nes", "famicom"];
+                let at = KEYS.iter().position(|k| self.cfg.get("multitap") == Some(k)).unwrap_or(0);
+                self.cfg.set("multitap", KEYS[step(at, KEYS.len())]);
+                self.apply_multitap();
+            }
+            Item::ShowPads => self.cfg.set_flag("manettes_ecran", !self.cfg.flag("manettes_ecran", false)),
+            Item::Speedrun => self.toggle_speedrun(),
+            Item::Stats => self.toggle_stats(),
+            Item::Covers => {
+                self.cfg.set_flag("jaquettes_auto", !self.cfg.flag("jaquettes_auto", true));
+                self.start_downloads();
+            }
+            _ if dir != 0 => {}
+            Item::Resume => self.resume(),
+            Item::Save => {
+                self.save_slot(self.slot());
+                self.resume();
+            }
+            Item::Load => {
+                if self.load_slot(self.slot()) {
+                    self.resume();
+                }
+            }
+            Item::Pads => self.popup = Some(Popup::pads()),
+            Item::Journal => self.popup = Some(Popup::Journal(None)),
+            Item::Defect => self.report_defect(),
+            Item::Reset => {
+                if let Some(s) = &mut self.session {
+                    s.nes.reset();
+                }
+                if let Some(r) = &mut self.run {
+                    r.reset();
+                }
+                log("Jeu redémarré");
+                self.resume();
+            }
+            Item::Home => self.go_home(),
+            Item::Quit => self.quit = true,
+        }
+    }
+    fn change_region(&mut self, dir: i32) {
+        let Some(s) = &mut self.session else { return };
+        // Automatique, puis 60 Hz, puis 50 Hz.
+        let now = match library::region_choice(&self.cfg, s.id) {
+            None => 0,
+            Some(Region::Ntsc) => 1,
+            Some(_) => 2,
+        };
+        let key = format!("region.{:08X}", s.id);
+        let r = match (now + if dir < 0 { 2 } else { 1 }) % 3 {
+            0 => {
+                self.cfg.remove(&key);
+                s.auto_region
+            }
+            1 => {
+                self.cfg.set(&key, "60");
+                Region::Ntsc
+            }
+            _ => {
+                self.cfg.set(&key, "50");
+                Region::Pal
+            }
+        };
+        s.nes.set_region(r);
+        log(format!("Vitesse : {}", hz(r)));
+    }
+
+    // --- Commandes ---
+
+    pub(crate) fn pause_nav(&mut self, n: Nav) {
+        let items = self.pause_items();
+        let at = self.pause_sel.min(items.len() - 1);
+        match n {
+            Nav::Up => self.pause_sel = (at + items.len() - 1) % items.len(),
+            Nav::Down => self.pause_sel = (at + 1) % items.len(),
+            Nav::Left => self.act(items[at], -1),
+            Nav::Right => self.act(items[at], 1),
+            Nav::Ok => self.act(items[at], 0),
+            Nav::Back => self.resume(),
+            Nav::Select => {}
+        }
+    }
+    pub(crate) fn popup_nav(&mut self, n: Nav) {
+        match &mut self.popup {
+            Some(Popup::Display(at)) => match n {
+                Nav::Up => *at = (*at + MODES.len()) % (MODES.len() + 1),
+                Nav::Down => *at = (*at + 1) % (MODES.len() + 1),
+                Nav::Back => self.popup = None,
+                Nav::Ok if *at == MODES.len() => self.cfg.set_flag("cadre", !self.cfg.flag("cadre", true)),
+                Nav::Ok => {
+                    self.cfg.set("affichage", MODES[*at].key());
+                    self.popup = None;
+                }
+                _ => {}
+            },
+            Some(Popup::Options(at)) => {
+                let item = OPTIONS[*at];
+                match n {
+                    Nav::Up => *at = (*at + OPTIONS.len() - 1) % OPTIONS.len(),
+                    Nav::Down => *at = (*at + 1) % OPTIONS.len(),
+                    Nav::Left => self.act(item, -1),
+                    Nav::Right => self.act(item, 1),
+                    Nav::Ok => self.act(item, 0),
+                    Nav::Back => self.popup = None,
+                    Nav::Select => {}
+                }
+            }
+            Some(Popup::Journal(top)) => {
+                let page = 8;
+                let end = journal::len().saturating_sub(page);
+                let now = top.unwrap_or(end);
+                match n {
+                    Nav::Up => *top = Some(now.saturating_sub(page)),
+                    Nav::Down => *top = (now + page < end).then_some(now + page),
+                    Nav::Left => *top = Some(0),
+                    Nav::Right => *top = None,
+                    Nav::Ok => self.menu_click(Act::CopyLog),
+                    Nav::Select => self.menu_click(Act::CopyPrevious),
+                    Nav::Back => self.popup = None,
+                }
+            }
+            Some(Popup::Pads { .. }) if n == Nav::Back => self.popup = None,
+            Some(Popup::Setup { back, .. }) if n == Nav::Back => self.popup = back.then(Popup::pads),
+            _ => {}
+        }
+    }
+    pub(crate) fn menu_click(&mut self, a: Act) {
+        match a {
+            Act::Row(i) => {
+                match &mut self.popup {
+                    Some(Popup::Display(at) | Popup::Options(at)) => *at = i,
+                    None => self.pause_sel = i,
+                    _ => {}
+                }
+                self.nav(Nav::Ok);
+            }
+            Act::PadPlayer(i) if i < self.input.pads.len() => self.input.next_player(i),
+            Act::PadModel(i) if i < self.input.pads.len() => self.input.next_model(i, &mut self.cfg),
+            Act::PadSetup(i) if i < self.input.pads.len() => {
+                self.popup = Some(Popup::Setup { pad: i, map: Vec::new(), wait: true, error: false, back: true })
+            }
+            Act::Multitap => self.act(Item::Multitap, 0),
+            Act::Skip => {
+                if let Some(Popup::Setup { map, .. }) = &mut self.popup {
+                    if map.len() >= FIRST_OPTIONAL {
+                        map.push(None);
+                    }
+                }
+            }
+            Act::CopyLog => self.copy(Some(journal::text())),
+            Act::CopyPrevious => self.copy(journal::previous()),
+            Act::OpenLogs => {
+                if let Some(d) = journal::folder() {
+                    let tool = if cfg!(windows) { "explorer" } else { "xdg-open" };
+                    let _ = std::process::Command::new(tool).arg(d).spawn();
+                }
+            }
+            _ => {}
+        }
+    }
+    fn copy(&mut self, text: Option<String>) {
+        let done = text.is_some_and(|x| self.clipboard.set_clipboard_text(&x).is_ok());
+        self.say(if done {
+            t("Copié : colle-le dans la conversation", "Copied: paste it in the chat")
+        } else {
+            t("Rien à copier", "Nothing to copy")
+        });
+    }
+
+    // --- Manettes ---
+
+    /// Sur cet écran un appui court ne fait qu'allumer le bouton ; un appui d'une seconde agit.
+    pub(crate) fn pads_step(&mut self) {
+        let Some(Popup::Pads { held, ready }) = &mut self.popup else { return };
+        let mut now = Vec::new();
+        for p in &self.input.pads {
+            let one = SETUP.iter().map(|s| s.1).find(|k| p.lit == k.bit());
+            let since = held.iter().find(|h| h.0 == p.id() && h.1 == one).map_or(Instant::now(), |h| h.2);
+            now.push((p.id(), one, since));
+        }
+        *held = now;
+        // Le bouton qui a ouvert l'écran ne compte pas.
+        if !*ready {
+            *ready = self.held == 0;
+            held.iter_mut().for_each(|h| h.2 = Instant::now());
+            return;
+        }
+        let due = held.iter().position(|h| h.1.is_some() && h.2.elapsed().as_secs_f32() >= HOLD);
+        let Some(i) = due else { return };
+        let key = held[i].1;
+        held[i].2 = Instant::now();
+        match key {
+            Some(Key::Select) => self.input.next_player(i),
+            Some(Key::Right) => self.input.next_model(i, &mut self.cfg),
+            Some(Key::East) => self.act(Item::Multitap, 0),
+            Some(Key::Start) => self.menu_click(Act::PadSetup(i)),
+            Some(Key::South | Key::Home) => self.popup = None,
+            _ => {}
+        }
+    }
+
+    pub(crate) fn setup_step(&mut self) {
+        let Some(Popup::Setup { pad, map, wait, error, back }) = &mut self.popup else { return };
+        let Some(p) = self.input.pads.get(*pad) else {
+            self.popup = None;
+            return;
+        };
+        match p.any() {
+            None => *wait = false,
+            Some(r) if !*wait => {
+                *wait = true;
+                if !map.contains(&Some(r)) {
+                    map.push(Some(r));
+                    *error = false;
+                } else if map.len() >= FIRST_OPTIONAL {
+                    map.push(None); // un bouton déjà réglé veut dire « ma manette n'a pas celui-là »
+                } else {
+                    *error = true;
+                }
+            }
+            _ => {}
+        }
+        if map.len() == SETUP.len() {
+            let (i, map, back) = (*pad, std::mem::take(map), *back);
+            self.input.customize(i, map, &mut self.cfg);
+            let player = self.input.pads[i].player + 1;
+            self.say(format!("{} {player}", t("Manette prête, joueur", "Gamepad ready, player")));
+            self.popup = back.then(Popup::pads);
+        }
+    }
+
+    // --- Dessin ---
+
+    fn veil(&mut self) -> (f32, f32) {
+        let (w, h) = self.g.ui_view();
+        self.g.fill(R::new(0.0, 0.0, w, h), VEIL);
+        self.clicks.clear();
+        self.clicks.push((R::new(0.0, 0.0, w, h), Act::Close));
+        (w, h)
+    }
+    fn window(&mut self, r: R, title: &str) {
+        self.g.round(r, 8.0, BODY);
+        self.g.center(title, r.cx(), r.y + 22.0, 17.0, RED);
+        self.clicks.push((r, Act::None));
+    }
+    fn button(&mut self, label: &str, r: R, on: bool, a: Act) {
+        self.g.round(r, 6.0, if on { RED } else { WHITE });
+        self.g.center(label, r.cx(), r.cy() - 5.0, 11.0, if on { WHITE } else { DARK });
+        self.clicks.push((r, a));
+    }
+
+    pub(crate) fn draw_pause(&mut self) {
+        let rows: Vec<_> = self.pause_items().iter().map(|i| self.row(*i)).collect();
+        let Some(s) = &self.session else { return };
+        let title = cut(&s.title, 34);
+        let info = format!("{}, {} {}, circuit {}", hz(s.auto_region), t("d'après :", "from:"), s.region_source, s.mapper);
+        let (w, h) = self.veil();
+        const STEP: f32 = 34.0;
+        let r = R::new(0.0, 0.0, w, h - 58.0).center(620.0, rows.len() as f32 * STEP + 88.0);
+        self.window(r, &title);
+        self.g.center(&cut(&info, 60), r.cx(), r.y + 50.0, 9.0, BAND);
+        let at = self.pause_sel.min(rows.len() - 1);
+        draw_rows(&mut self.g, &mut self.clicks, &rows, at, R::new(r.x + 24.0, r.y + 72.0, r.w - 48.0, 0.0), STEP);
+        let hints = [("A", t("Choisir", "Select"), Nav::Ok), ("B", t("Reprendre", "Resume"), Nav::Back)];
+        self.draw_hints(w, h, &hints);
+    }
+
+    pub(crate) fn draw_popup(&mut self) {
+        let (w, h) = self.veil();
+        let screen = R::new(0.0, 0.0, w, h - 58.0);
+        let choose = [("A", t("Choisir", "Select"), Nav::Ok), ("B", t("Retour", "Back"), Nav::Back)];
+        match self.popup {
+            Some(Popup::Display(at)) => {
+                let r = screen.center(520.0, 460.0);
+                self.window(r, t("AFFICHAGE", "DISPLAY"));
+                let frame = self.cfg.flag("cadre", true);
+                for i in 0..=MODES.len() {
+                    let last = i == MODES.len();
+                    let (name, info) = match MODES.get(i) {
+                        Some(m) => mode_name(*m),
+                        None => (t("CADRE SUR LES CÔTÉS", "SIDE FRAME"), if frame { t("Activé", "Enabled") } else { t("Désactivé", "Disabled") }),
+                    };
+                    let active = if last { frame } else { MODES[i] == Mode::of(&self.cfg) };
+                    let item = R::new(r.x + 24.0, r.y + 58.0 + i as f32 * 76.0 + if last { 12.0 } else { 0.0 }, r.w - 48.0, 66.0);
+                    let on = i == at;
+                    let (ink, back) = if on { (WHITE, RED) } else { (DARK, WHITE) };
+                    self.g.round(item, 6.0, back);
+                    let mark = R::new(item.x + 20.0, item.cy() - 9.0, 18.0, 18.0);
+                    self.g.fill(mark, ink);
+                    if !active {
+                        self.g.fill(mark.inflate(-4.0), back);
+                    }
+                    self.g.text(name, item.x + 58.0, item.y + 15.0, 15.0, ink);
+                    self.g.text(info, item.x + 58.0, item.y + 41.0, 11.0, if on { WHITE } else { BAND });
+                    self.clicks.push((item, Act::Row(i)));
+                }
+                self.draw_hints(w, h, &choose);
+            }
+            Some(Popup::Options(at)) => {
+                let rows: Vec<_> = OPTIONS.iter().map(|i| self.row(*i)).collect();
+                let r = screen.center(620.0, rows.len() as f32 * 44.0 + 78.0);
+                self.window(r, "OPTIONS");
+                draw_rows(&mut self.g, &mut self.clicks, &rows, at, R::new(r.x + 24.0, r.y + 58.0, r.w - 48.0, 0.0), 44.0);
+                self.draw_hints(w, h, &choose);
+            }
+            Some(Popup::Pads { .. }) => self.draw_pads(w, h),
+            Some(Popup::Setup { .. }) => self.draw_setup(w, h),
+            Some(Popup::Journal(top)) => self.draw_journal(w, h, top),
+            None => {}
+        }
+        if self.screen == Screen::Playing {
+            self.popup = None;
+        }
+    }
+
+    /// Les manettes branchées, une par carte, comme dans 1 Up Controllers.
+    fn draw_pads(&mut self, w: f32, h: f32) {
+        let r = R::new(0.0, 0.0, w, h - 58.0).center(900.0, 628.0);
+        self.window(r, t("MANETTES", "GAMEPADS"));
+        let label = format!("Multitap {}", self.multitap_name());
+        let bw = gfx::width(&label, 11.0) + 30.0;
+        self.button(&label, R::new(r.cx() - bw / 2.0, r.y + 50.0, bw, 30.0), false, Act::Multitap);
+
+        let mut order: Vec<usize> = (0..self.input.pads.len()).collect();
+        order.sort_by_key(|i| self.input.pads[*i].player);
+        order.truncate(4);
+        let wide = order.len() <= 1;
+        let (cw, ch) = if wide { (560.0, 440.0) } else { (420.0, 262.0) };
+        for (n, i) in order.iter().copied().enumerate() {
+            let c = if wide {
+                R::new(r.cx() - cw / 2.0, r.y + 96.0, cw, ch)
+            } else {
+                R::new(r.x + 24.0 + (n % 2) as f32 * (cw + 12.0), r.y + 90.0 + (n / 2) as f32 * (ch + 8.0), cw, ch)
+            };
+            self.draw_pad_card(i, c);
+        }
+        if order.is_empty() {
+            let text = [
+                t("Aucune manette connectée", "No gamepad connected"),
+                t("En USB : branche-la, elle apparaît toute seule.", "USB: plug it in, it shows up by itself."),
+                t("Sans fil : couple-la dans 1 Up Controllers ou Windows.", "Wireless: pair it in 1 Up Controllers or Windows."),
+                t("Le clavier joue avec le joueur 1.", "The keyboard plays as player 1."),
+            ];
+            for (i, l) in text.iter().enumerate() {
+                self.g.center(l, r.cx(), r.y + 270.0 + i as f32 * 34.0, if i == 0 { 15.0 } else { 11.0 }, if i == 0 { DARK } else { BAND });
+            }
+        }
+
+        // Un appui court essaie le bouton, un appui long agit : tout est faisable à la manette.
+        self.g.fill(R::new(0.0, h - 58.0, w, 58.0), DARK);
+        let hold = t("Garde appuyé 1 s", "Hold for 1 s");
+        let hints = [
+            ("SELECT", t("Joueur", "Player")),
+            ("START", t("Régler", "Set up")),
+            ("→", "Image"),
+            ("A", "Multitap"),
+            ("B", t("Retour", "Back")),
+        ];
+        let size = 10.0;
+        let pill = |b: &str| if b.chars().count() == 1 { 24.0 } else { gfx::width(b, size) + 18.0 };
+        let total = gfx::width(hold, size) + hints.iter().map(|(b, l)| pill(b) + 28.0 + gfx::width(l, size)).sum::<f32>();
+        let mut x = (w - total) / 2.0;
+        self.g.text(hold, x, h - 34.0, size, LIT);
+        x += gfx::width(hold, size) + 22.0;
+        for (b, l) in hints {
+            let p = R::new(x, h - 41.0, pill(b), 24.0);
+            self.g.round(p, 12.0, if b == "A" || b == "B" { RED } else { PANEL });
+            self.g.center(b, p.cx(), h - 34.0, size, WHITE);
+            self.g.text(l, p.right() + 6.0, h - 34.0, size, WHITE);
+            let end = p.right() + 6.0 + gfx::width(l, size);
+            if b == "B" {
+                self.clicks.push((R::new(x, h - 58.0, end - x, 58.0), Act::Close));
+            }
+            x = end + 22.0;
+        }
+    }
+
+    fn draw_pad_card(&mut self, i: usize, c: R) {
+        let p = &self.input.pads[i];
+        let (player, model, lit, power) = (p.player, p.model, p.lit, p.power());
+        let name = cut(&p.name(), ((c.w - 32.0) / 10.0) as usize);
+        let auto = p.model == p.auto_model;
+        let four = self.session.as_ref().map(|s| is_four(s.nes.expansion));
+        let progress = match &self.popup {
+            Some(Popup::Pads { held, ready: true }) => held
+                .get(i)
+                .filter(|h| matches!(h.1, Some(Key::Select | Key::Start | Key::Right | Key::East | Key::South)))
+                .map_or(0.0, |h| ((h.2.elapsed().as_secs_f32() - 0.2) / (HOLD - 0.2)).clamp(0.0, 1.0)),
+            _ => 0.0,
+        };
+        self.g.round(c, 8.0, WHITE);
+
+        // Numéro de joueur, et ses quatre voyants comme sur la manette.
+        let head = R::new(c.x + 12.0, c.y + 12.0, 128.0, 28.0);
+        self.button(&format!("{} {}", t("JOUEUR", "PLAYER"), player + 1), head, true, Act::PadPlayer(i));
+        for n in 0..4 {
+            let led = R::new(head.right() + 14.0 + n as f32 * 18.0, head.cy() - 5.0, 10.0, 10.0);
+            self.g.fill(led, if n <= player { 0xFF43_B049 } else { BACK });
+        }
+        let br = R::new(c.right() - 100.0, c.y + 12.0, 88.0, 28.0);
+        self.g.round(br, 6.0, BODY);
+        self.g.center(t("RÉGLER", "SET UP"), br.cx(), br.cy() - 5.0, 10.0, DARK);
+        self.clicks.push((br, Act::PadSetup(i)));
+
+        self.g.text(&name, c.x + 14.0, c.y + 52.0, 10.0, DARK);
+        let mut info = power.to_string();
+        if four == Some(false) && player >= 2 {
+            info = format!("{} {}", t("Sans multitap : joue avec le joueur", "No multitap: plays as player"), player % 2 + 1);
+        }
+        self.g.text(&info, c.x + 14.0, c.y + 68.0, 9.0, BAND);
+
+        let art = R::new(c.x + 16.0, c.y + 86.0, c.w - 32.0, c.h - 134.0);
+        self.pads.draw(&mut self.g, model, lit, art);
+        self.clicks.push((art, Act::PadModel(i)));
+
+        let pressed = model.pressed(lit);
+        if pressed.is_empty() {
+            let which = if auto { "" } else { t(" (choisie)", " (chosen)") };
+            self.g.center(&format!("Image : {}{which}", model.name()), c.cx(), c.bottom() - 32.0, 9.0, BAND);
+        } else {
+            let text = format!("{} {pressed}", t("Tu appuies sur :", "You press:"));
+            self.g.center(&cut(&text, (c.w / 11.0) as usize), c.cx(), c.bottom() - 33.0, 11.0, RED);
+        }
+        if progress > 0.0 {
+            self.g.fill(R::new(c.x + 16.0, c.bottom() - 12.0, (c.w - 32.0) * progress, 5.0), RED);
+        }
+    }
+
+    fn draw_setup(&mut self, w: f32, h: f32) {
+        let Some(Popup::Setup { pad, map, error, .. }) = &self.popup else { return };
+        let (pad, step, error) = (*pad, map.len().min(SETUP.len() - 1), *error);
+        let Some(p) = self.input.pads.get(pad) else { return };
+        let (model, player, name) = (p.model, p.player, cut(&p.name(), 50));
+        let key = SETUP[step].1;
+        let r = R::new(0.0, 0.0, w, h).center(600.0, 520.0);
+        self.window(r, t("RÉGLER LA MANETTE", "GAMEPAD SETUP"));
+        self.g.center(&format!("{} {}  {name}", t("Joueur", "Player"), player + 1), r.cx(), r.y + 54.0, 10.0, BAND);
+
+        // La manette, avec le bouton demandé allumé.
+        let art = R::new(r.x + 70.0, r.y + 84.0, r.w - 140.0, 230.0);
+        self.g.round(art.inflate(10.0), 6.0, BODY_SHADE);
+        self.pads.draw(&mut self.g, model, key.bit(), art);
+
+        self.g.center(t("Appuie sur ce bouton :", "Press this button:"), r.cx(), r.y + 342.0, 13.0, DARK);
+        let ask = match key {
+            Key::East => "A".to_string(),
+            Key::South => "B".to_string(),
+            Key::Home => t("ACCUEIL (OU L)", "HOME (OR L)").to_string(),
+            k => match k {
+                Key::Up => t("HAUT", "UP"),
+                Key::Down => t("BAS", "DOWN"),
+                Key::Left => t("GAUCHE", "LEFT"),
+                Key::Right => t("DROITE", "RIGHT"),
+                Key::Select => "SELECT",
+                _ => "START",
+            }
+            .to_string(),
+        };
+        self.g.center(&ask, r.cx(), r.y + 370.0, 24.0, RED);
+        let skip = step >= FIRST_OPTIONAL;
+        let info = if error {
+            t("Ce bouton est déjà pris", "This button is already used")
+        } else if skip {
+            t("Pas de bouton ? Appuie sur A", "No such button? Press A")
+        } else {
+            ""
+        };
+        self.g.center(info, r.cx(), r.y + 414.0, 12.0, DARK);
+        let y = r.bottom() - 60.0;
+        self.button(t("Annuler", "Cancel"), R::new(r.cx() - if skip { 190.0 } else { 90.0 }, y, 180.0, 38.0), false, Act::Close);
+        if skip {
+            self.button(t("Passer", "Skip"), R::new(r.cx() + 10.0, y, 180.0, 38.0), false, Act::Skip);
+        }
+    }
+
+    fn draw_journal(&mut self, w: f32, h: f32, top: Option<usize>) {
+        const SIZE: f32 = 9.0;
+        const LINE: f32 = 15.0;
+        let r = R::new(20.0, 16.0, w - 40.0, h - 58.0 - 32.0);
+        self.window(r, t("JOURNAL", "LOG"));
+        let text = R::new(r.x + 16.0, r.y + 52.0, r.w - 32.0, r.h - 112.0);
+        self.g.round(text, 5.0, SLOT);
+        let room = ((text.h - 16.0) / LINE) as usize;
+        let max = ((text.w - 20.0) / SIZE) as usize;
+        // Lignes longues coupées ; sans choix du joueur, on montre la fin.
+        let fold = |lines: Vec<String>| -> Vec<(String, bool)> {
+            lines
+                .iter()
+                .flat_map(|l| {
+                    let parts = gfx::wrap(l, max, 6);
+                    parts.into_iter().enumerate().map(|(i, p)| (if i > 0 { format!("  {p}") } else { p }, alarming(l)))
+                })
+                .collect()
+        };
+        let shown = match top {
+            Some(at) => fold(journal::lines(at, room)),
+            None => {
+                let mut l = fold(journal::lines(journal::len().saturating_sub(room), room));
+                l.split_off(l.len().saturating_sub(room))
+            }
+        };
+        for (i, (l, bad)) in shown.iter().take(room).enumerate() {
+            self.g.text(&cut(l, max), text.x + 10.0, text.y + 9.0 + i as f32 * LINE, SIZE, if *bad { LIT } else { WHITE });
+        }
+        let bw = (r.w - 32.0 - 24.0) / 3.0;
+        let y = r.bottom() - 48.0;
+        for (i, (label, a)) in [
+            (t("Copier le journal", "Copy the log"), Act::CopyLog),
+            (t("Copier celui d'avant", "Copy the previous one"), Act::CopyPrevious),
+            (t("Ouvrir le dossier", "Open the folder"), Act::OpenLogs),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            self.button(label, R::new(r.x + 16.0 + i as f32 * (bw + 12.0), y, bw, 34.0), false, a);
+        }
+        let hints = [
+            ("A", t("Copier", "Copy"), Nav::Ok),
+            ("SELECT", t("Copier celui d'avant", "Copy previous"), Nav::Select),
+            ("↑", t("Monter", "Up"), Nav::Up),
+            ("↓", t("Descendre", "Down"), Nav::Down),
+            ("B", t("Retour", "Back"), Nav::Back),
+        ];
+        self.draw_hints(w, h, &hints);
+    }
+}
+
+/// Lignes du journal à remarquer.
+fn alarming(line: &str) -> bool {
+    ["À-coup", "DÉFAUT", "PLANTAGE", "ABSENTE", "impossible", "Aucun son", "bloqué", "ne démarre pas", "illisible"]
+        .iter()
+        .any(|w| line.contains(w))
+}
+
+fn mode_name(m: Mode) -> (&'static str, &'static str) {
+    match m {
+        Mode::Crt => (t("FILTRE CRT", "CRT FILTER"), t("Comme une vieille télé", "Like an old TV")),
+        Mode::Tv => ("4:3", t("Format télé d'origine", "Shape of the original TV")),
+        Mode::GameMenu => (t("4:3 + MENU DU JEU", "4:3 + GAME MENU"), "Zelda 1, Mario 1, Mario 3"),
+        Mode::Pixel => (t("PIXEL PARFAIT", "PIXEL PERFECT"), t("Pixels bien carrés", "Perfectly square pixels")),
+    }
+}

@@ -47,9 +47,12 @@ pub struct Nes {
     bus: u8,
     pub pads: [u8; 4],
     pub gun: Gun,
-    expansion: Expansion,
+    /// Accessoire demandé par le jeu ; le joueur peut imposer un multitap.
+    pub expansion: Expansion,
     strobe: bool,
     shift: [u32; 2],
+    /// Manettes 3 et 4 sur la prise d'extension de la Famicom.
+    shift_ext: [u32; 2],
     /// Compte les images où le jeu n'a pas lu la manette : ses propres ralentissements.
     pub pad_polled: bool,
     pub lag_frames: u64,
@@ -84,6 +87,7 @@ impl Nes {
             expansion,
             strobe: false,
             shift: [0; 2],
+            shift_ext: [0; 2],
             pad_polled: false,
             lag_frames: 0,
             game_id: crc,
@@ -278,6 +282,7 @@ impl Nes {
             } else {
                 self.pads[i] as u32 | 0xFFFF_FF00
             };
+            self.shift_ext[i] = self.pads[i + 2] as u32 | 0xFFFF_FF00;
         }
     }
     fn read_pad(&mut self, port: usize) -> u8 {
@@ -298,6 +303,10 @@ impl Nes {
         }
         r |= (self.shift[port] & 1) as u8;
         self.shift[port] = self.shift[port] >> 1 | 0x8000_0000;
+        if self.expansion == Expansion::FamicomFour {
+            r |= (self.shift_ext[port] as u8 & 1) << 1;
+            self.shift_ext[port] = self.shift_ext[port] >> 1 | 0x8000_0000;
+        }
         r
     }
     fn gun_sees_light(&self) -> bool {
@@ -323,6 +332,7 @@ impl Nes {
     // --- Sauvegarde instantanée ---
 
     fn persist(&mut self, s: &mut State) {
+        // Les manettes de la prise d'extension ne sont pas gardées : elles sont relues à chaque image.
         s.bytes(&mut self.ram[..]);
         persist!(s; self.apu_at, self.bus, self.strobe, self.shift, self.lag_frames);
         self.cpu.persist(s);
@@ -373,7 +383,49 @@ impl Nes {
         Ok(())
     }
 
+    pub fn ram(&self) -> &[u8; 0x800] {
+        &self.ram
+    }
+    /// Change une case de la mémoire interne : outil d'essai.
+    pub fn poke_ram(&mut self, addr: u16, v: u8) {
+        self.ram[(addr & 0x7FF) as usize] = v;
+    }
     pub fn peek_ram(&self, addr: u16) -> u8 {
         self.ram[(addr & 0x7FF) as usize]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rom::{self, Extras};
+
+    /// Lit une prise `n` fois, bit par bit, du premier au dernier.
+    fn read(n: &mut Nes, port: usize, mask: u8, count: u32) -> u32 {
+        (0..count).fold(0, |v, i| v | ((n.read_pad(port) & mask != 0) as u32) << i)
+    }
+
+    #[test]
+    fn quatre_joueurs() {
+        let mut data = vec![0u8; 16 + 0x4000 + 0x2000];
+        data[..6].copy_from_slice(b"NES\x1A\x01\x01");
+        let extras = Extras { patch: None, save: None, disk_bios: None };
+        let game = rom::load("essai.nes", &data, extras).unwrap_or_else(|e| panic!("{e}"));
+        let mut n = Nes::new(game, Region::Ntsc, 48_000.0);
+        n.pads = [0x81, 0x42, 0x24, 0x18];
+
+        // NES Four Score : joueurs 1 puis 3, puis la signature de l'accessoire.
+        n.expansion = Expansion::FourScore;
+        n.latch_pads();
+        assert_eq!(read(&mut n, 0, 1, 24), 0x10_24_81);
+        assert_eq!(read(&mut n, 1, 1, 24), 0x20_18_42);
+
+        // Famicom : joueurs 3 et 4 sur le deuxième fil, en même temps que 1 et 2.
+        n.expansion = Expansion::FamicomFour;
+        n.latch_pads();
+        let both: Vec<u8> = (0..8).map(|_| n.read_pad(0)).collect();
+        let wire = |bit: u8| both.iter().enumerate().fold(0u8, |v, (i, b)| v | (b >> bit & 1) << i);
+        assert_eq!((wire(0), wire(1)), (0x81, 0x24));
+        assert_eq!(read(&mut n, 1, 2, 8), 0x18);
     }
 }

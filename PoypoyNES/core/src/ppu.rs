@@ -77,7 +77,7 @@ pub struct Ppu {
     open_bus: u8,
     open_bus_stamp: [u64; 8],
 
-    palette: [u8; 32],
+    pub palette: [u8; 32],
     pub oam: [u8; 256],
     oam_addr: u8,
     oam_buf: u8,

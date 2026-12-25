@@ -1,6 +1,7 @@
 //! Liste des jeux du dossier, chargement et sauvegardes.
 
 use crate::config::{self, Config};
+use crate::lang::t;
 use nes_core::nes::Nes;
 use nes_core::rom::{self, Extras};
 use nes_core::Region;
@@ -10,11 +11,109 @@ use std::time::SystemTime;
 
 pub const SLOTS: usize = 4;
 
+/// Dernière partie, puis les emplacements 1 à 4.
+pub const STATES: usize = SLOTS + 1;
+
+#[derive(Clone)]
 pub struct Entry {
     pub name: String,
+    /// Nom sans les étiquettes : « Some Game, The (USA) » devient « The Some Game ».
+    pub title: String,
     /// Sous-dossier, pour distinguer deux jeux du même nom.
     pub folder: String,
     pub path: PathBuf,
+    pub cover: Option<PathBuf>,
+    pub saves: Option<Saves>,
+}
+
+/// Ce qui demande d'ouvrir le fichier du jeu : lu après coup, en arrière-plan.
+#[derive(Clone)]
+pub struct Saves {
+    pub base: PathBuf,
+    pub crc: [u32; 2],
+    pub states: [bool; STATES],
+    /// Dernière fois que le jeu a été quitté.
+    pub played: Option<SystemTime>,
+}
+
+impl Saves {
+    pub fn state(&self, slot: usize) -> PathBuf {
+        state_path(&self.base, slot)
+    }
+    pub fn picture(&self, slot: usize) -> PathBuf {
+        with_suffix(&self.base, &format!("etat{slot}.png"))
+    }
+    pub fn refresh(&mut self) {
+        self.states = std::array::from_fn(|i| self.state(i).is_file());
+        self.played = fs::metadata(self.state(0)).and_then(|m| m.modified()).ok();
+    }
+    /// Range la dernière partie dans un emplacement.
+    pub fn store(&mut self, slot: usize) -> std::io::Result<()> {
+        config::write_safely(&self.state(slot), &fs::read(self.state(0))?)?;
+        if let Ok(p) = fs::read(self.picture(0)) {
+            config::write_safely(&self.picture(slot), &p)?;
+        }
+        self.states[slot] = true;
+        Ok(())
+    }
+}
+fn state_path(base: &Path, slot: usize) -> PathBuf {
+    with_suffix(base, &format!("etat{slot}"))
+}
+
+/// Cherche les jeux en arrière-plan : la liste d'abord, puis le détail de chacun.
+pub enum Found {
+    List(Vec<Entry>),
+    Saves(PathBuf, Saves),
+    End,
+}
+pub fn load(root: PathBuf, saves: PathBuf, covers: PathBuf) -> std::sync::mpsc::Receiver<Found> {
+    let (send, recv) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut list = scan(&root);
+        for e in &mut list {
+            e.cover = crate::covers::find(&covers, &e.name, &e.path);
+        }
+        let paths: Vec<PathBuf> = list.iter().map(|e| e.path.clone()).collect();
+        if send.send(Found::List(list)).is_err() {
+            return;
+        }
+        for p in paths {
+            if let Ok(g) = Opened::read(&p) {
+                let mut s = Saves { base: g.base(&saves), crc: g.crc, states: [false; STATES], played: None };
+                s.refresh();
+                if send.send(Found::Saves(p, s)).is_err() {
+                    return;
+                }
+            }
+        }
+        let _ = send.send(Found::End);
+    });
+    recv
+}
+
+fn clean_title(name: &str) -> String {
+    let mut out = String::new();
+    let mut depth = 0;
+    for c in name.chars() {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth = (depth - 1).max(0),
+            '_' if depth == 0 => out.push(' '),
+            c if depth == 0 => out.push(c),
+            _ => {}
+        }
+    }
+    let mut out = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    for a in ["The", "A", "An", "Les", "Le", "La"] {
+        if let Some((head, tail)) = out.split_once(&format!(", {a}")) {
+            if tail.is_empty() || tail.starts_with(' ') {
+                out = format!("{a} {head}{tail}");
+                break;
+            }
+        }
+    }
+    if out.is_empty() { name.to_string() } else { out }
 }
 
 /// Cherche les jeux dans un dossier et ses sous-dossiers.
@@ -39,7 +138,8 @@ pub fn scan(root: &Path) -> Vec<Entry> {
                     && (!zip || fs::File::open(&path).is_ok_and(|f| rom::zip_has_game(std::io::BufReader::new(f))));
             if keep && out.len() < 20_000 {
                 let folder = dir.strip_prefix(root).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-                out.push(Entry { name: stem(&path), folder, path });
+                let name = stem(&path);
+                out.push(Entry { title: clean_title(&name), name, folder, path, cover: None, saves: None });
             }
         }
     }
@@ -105,18 +205,37 @@ pub fn region_choice(cfg: &Config, id: u32) -> Option<Region> {
     }
 }
 
-impl Session {
-    pub fn load(cfg: &Config, path: &Path, sample_rate: f64) -> Result<Session, String> {
+/// Fichier de jeu ouvert et reconnu.
+struct Opened {
+    title: String,
+    inner: String,
+    data: Vec<u8>,
+    patch: Option<Vec<u8>>,
+    id: u32,
+    crc: [u32; 2],
+}
+impl Opened {
+    fn read(path: &Path) -> Result<Opened, String> {
         let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let data = fs::read(path).map_err(|e| format!("impossible de lire {file} : {e}"))?;
         let (inner, data) = rom::open(&file, data)?.into_iter().next().ok_or("aucun jeu NES dans cette archive")?;
-
         // Correctif du même nom, comme le fait Mesen.
         let patch = ["ips", "bps"].iter().find_map(|x| fs::read(path.with_extension(x)).ok());
         let id = rom::fingerprint(&data) ^ patch.as_deref().map_or(0, rom::fingerprint);
-        let title = stem(path);
-        let safe: String = title.chars().map(|c| if "<>:\"/\\|?*".contains(c) { '_' } else { c }).collect();
-        let base = cfg.saves().join(format!("{safe} [{id:08X}]"));
+        let crc = [rom::fingerprint(&data), rom::fingerprint(data.get(16..).unwrap_or_default())];
+        Ok(Opened { title: stem(path), inner, data, patch, id, crc })
+    }
+    fn base(&self, saves: &Path) -> PathBuf {
+        let safe: String = self.title.chars().map(|c| if "<>:\"/\\|?*".contains(c) { '_' } else { c }).collect();
+        saves.join(format!("{safe} [{:08X}]", self.id))
+    }
+}
+
+impl Session {
+    pub fn load(cfg: &Config, path: &Path, sample_rate: f64) -> Result<Session, String> {
+        let opened = Opened::read(path)?;
+        let base = opened.base(&cfg.saves());
+        let Opened { title, inner, data, patch, id, .. } = opened;
 
         let disk = inner.to_ascii_lowercase().ends_with(".fds");
         let mut save = fs::read(with_suffix(&base, "sav")).ok();
@@ -156,31 +275,37 @@ impl Session {
         Ok(())
     }
 
-    fn slot_path(&self, slot: usize) -> PathBuf {
-        with_suffix(&self.base, &format!("etat{}", slot + 1))
-    }
-    pub fn save_slot(&mut self, slot: usize) -> Result<(), String> {
+    /// Emplacement 0 : la dernière partie, gardée à chaque sortie du jeu.
+    pub fn save_slot(&mut self, slot: usize, image: &[u8]) -> Result<PathBuf, String> {
         let data = self.nes.save_state();
-        config::write_safely(&self.slot_path(slot), &data).map_err(|e| format!("sauvegarde impossible : {e}"))
+        config::write_safely(&state_path(&self.base, slot), &data).map_err(|e| format!("sauvegarde impossible : {e}"))?;
+        let picture = with_suffix(&self.base, &format!("etat{slot}.png"));
+        let mut png = std::io::Cursor::new(Vec::new());
+        let kind = image::ColorType::Rgba8;
+        if image::write_buffer_with_format(&mut png, image, 256, 240, kind, image::ImageFormat::Png).is_ok() {
+            let _ = config::write_safely(&picture, png.get_ref());
+        }
+        Ok(picture)
     }
     pub fn load_slot(&mut self, slot: usize) -> Result<(), String> {
-        let data = fs::read(self.slot_path(slot)).map_err(|_| format!("l'emplacement {} est vide", slot + 1))?;
+        let data = fs::read(state_path(&self.base, slot)).map_err(|_| "emplacement vide".to_string())?;
         self.nes.load_state(&data).map_err(str::to_string)
     }
     /// « vide », « il y a 5 min »…
     pub fn slot_label(&self, slot: usize) -> String {
-        let when = fs::metadata(self.slot_path(slot)).and_then(|m| m.modified());
-        when.map_or("vide".into(), |t| age(SystemTime::now().duration_since(t).map_or(0, |d| d.as_secs())))
+        let when = fs::metadata(state_path(&self.base, slot)).and_then(|m| m.modified());
+        when.map_or(t("vide", "empty").into(), |t| age(SystemTime::now().duration_since(t).map_or(0, |d| d.as_secs())))
     }
 }
 
 fn age(s: u64) -> String {
-    match s {
-        0..=59 => "à l'instant".into(),
-        60..=3599 => format!("il y a {} min", s / 60),
-        3600..=86_399 => format!("il y a {} h", s / 3600),
-        _ => format!("il y a {} j", s / 86_400),
-    }
+    let (n, unit) = match s {
+        0..=59 => return t("à l'instant", "just now").into(),
+        60..=3599 => (s / 60, "min"),
+        3600..=86_399 => (s / 3600, "h"),
+        _ => (s / 86_400, t("j", "d")),
+    };
+    if crate::lang::english() { format!("{n} {unit} ago") } else { format!("il y a {n} {unit}") }
 }
 /// Ajoute une extension sans toucher aux points déjà présents dans le nom.
 fn with_suffix(base: &Path, ext: &str) -> PathBuf {
@@ -188,4 +313,16 @@ fn with_suffix(base: &Path, ext: &str) -> PathBuf {
     s.push(".");
     s.push(ext);
     s.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clean_title;
+
+    #[test]
+    fn titres_lisibles() {
+        assert_eq!(clean_title("Legend of Zelda, The (U) (PRG0) [!]"), "The Legend of Zelda");
+        assert_eq!(clean_title("Zelda_no_Densetsu FR"), "Zelda no Densetsu FR");
+        assert_eq!(clean_title("(essai)"), "(essai)");
+    }
 }
