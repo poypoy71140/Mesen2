@@ -57,20 +57,61 @@ namespace Mesen.Controls
 		public byte this[int x, int y] => _pixels[x, y];
 
 		/// <summary>Draws the sprite at the center of the area. 8x16 and 16x16 sprites have the same scale</summary>
-		/// <param name="outlined">Adds a black outline, to keep the sprite visible on any background</param>
-		public void Draw(DrawingContext context, Rect area, IBrush[] colors, bool outlined = false)
+		/// <param name="outline">Color of the outline, to keep the sprite visible on any background</param>
+		/// <param name="centerContent">Ignore the empty pixels around the picture when centering it</param>
+		public void Draw(DrawingContext context, Rect area, IBrush[] colors, IBrush? outline = null, bool centerContent = false)
 		{
 			double height = Math.Min(area.Height / _height, area.Width / (Math.Max(16, _width) * PixelRatio));
 			double width = height * PixelRatio;
-			Matrix transform = Matrix.CreateScale(width, height) * Matrix.CreateTranslation(area.Center.X - _width * width / 2, area.Center.Y - _height * height / 2);
+			Point center = centerContent ? GetContent().Center : new Point(_width / 2.0, _height / 2.0);
+			Matrix transform = Matrix.CreateScale(width, height) * Matrix.CreateTranslation(area.Center.X - center.X * width, area.Center.Y - center.Y * height);
 
 			//Avoids visible lines between the pixels
 			using DrawingContext.PushedState options = context.PushRenderOptions(new RenderOptions() { EdgeMode = EdgeMode.Aliased });
 			using DrawingContext.PushedState state = context.PushTransform(transform);
-			if(outlined) {
-				DrawPixels(context, 1, _ => Brushes.Black);
+			if(outline != null) {
+				DrawPixels(context, 1, _ => outline);
 			}
 			DrawPixels(context, 0, color => colors[color - 1]);
+		}
+
+		/// <summary>Draws the visible part of the sprite over the whole area</summary>
+		public void DrawContent(DrawingContext context, Rect area, IBrush[] colors)
+		{
+			Rect content = GetContent();
+			if(content.Width > 0) {
+				using DrawingContext.PushedState options = context.PushRenderOptions(new RenderOptions() { EdgeMode = EdgeMode.Aliased });
+				using DrawingContext.PushedState state = context.PushTransform(
+					Matrix.CreateTranslation(-content.X, -content.Y) *
+					Matrix.CreateScale(area.Width / content.Width, area.Height / content.Height) *
+					Matrix.CreateTranslation(area.X, area.Y)
+				);
+				DrawPixels(context, 0, color => colors[color - 1]);
+			}
+		}
+
+		/// <summary>Size of the visible part of the sprite, in pixels, when it is displayed in 4:3 with the specified scale</summary>
+		public Size GetContentSize(double scale)
+		{
+			Rect content = GetContent();
+			return new Size(content.Width * PixelRatio * scale, content.Height * scale);
+		}
+
+		/// <summary>Returns the part of the sprite that contains visible pixels</summary>
+		private Rect GetContent()
+		{
+			int left = _width, top = _height, right = 0, bottom = 0;
+			for(int y = 0; y < _height; y++) {
+				for(int x = 0; x < _width; x++) {
+					if(_pixels[x, y] != 0) {
+						left = Math.Min(left, x);
+						top = Math.Min(top, y);
+						right = Math.Max(right, x + 1);
+						bottom = Math.Max(bottom, y + 1);
+					}
+				}
+			}
+			return right > left ? new Rect(left, top, right - left, bottom - top) : new Rect(_width / 2.0, _height / 2.0, 0, 0);
 		}
 
 		private void DrawPixels(DrawingContext context, double outline, Func<int, IBrush> getBrush)

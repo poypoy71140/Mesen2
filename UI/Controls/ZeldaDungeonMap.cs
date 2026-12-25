@@ -373,7 +373,7 @@ namespace Mesen.Controls
 				Size screen = new(area.Width / Columns, area.Height / Rows);
 				context.FillRectangle(NesSprite.GetBrush(0x00), area);
 				Rect position = new(area.X + (_linkRoom % Columns) * screen.Width, area.Y + (_linkRoom / Columns) * screen.Height, screen.Width, screen.Height);
-				drawLink(ClampTo(position.Inflate(screen.Width / 3), area));
+				drawLink(ClampTo(position.Inflate(screen.Width / 7), area));
 				return;
 			}
 
@@ -394,9 +394,9 @@ namespace Mesen.Controls
 			}
 
 			if(hasCompass) {
-				DrawMarker(context, area, _triforceRoom, 1.2, drawTriforce);
+				DrawMarker(context, area, _triforceRoom, 0.95, drawTriforce);
 			}
-			DrawMarker(context, area, _linkRoom, 1.5, drawLink);
+			DrawMarker(context, area, _linkRoom, 0.72, drawLink);
 		}
 
 		private void DrawMarker(DrawingContext context, Rect area, int room, double size, Action<Rect> draw)
@@ -408,7 +408,7 @@ namespace Mesen.Controls
 			}
 		}
 
-		/// <summary>Pictures are larger than the rooms, keep them inside the map</summary>
+		/// <summary>Pictures can be larger than the rooms, keep them inside the map</summary>
 		private static Rect ClampTo(Rect rect, Rect area)
 		{
 			return new Rect(Math.Clamp(rect.X, area.X, area.Right - rect.Width), Math.Clamp(rect.Y, area.Y, area.Bottom - rect.Height), rect.Width, rect.Height);

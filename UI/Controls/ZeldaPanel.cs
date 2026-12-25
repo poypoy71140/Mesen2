@@ -265,9 +265,9 @@ namespace Mesen.Controls
 			DrawSlot(context, new Rect(132, 170, 72, 72), true);
 			DrawSelectedItem(context, new Rect(40, 174, 64, 64));
 			if(IsFullLife && Has(Sword)) {
-				DrawSwordBeam(context, new Rect(132, 170, 72, 72));
+				DrawSwordBeam(context, new Rect(132, 170, 72, 72).Deflate(4));
 			}
-			DrawItem(context, new Rect(136, 174, 64, 64), Has(Sword), items[Sword] == 3 ? MagicalSwordTile : SwordTile, items[Sword] - 1);
+			DrawItem(context, new Rect(136, 174, 64, 64), Has(Sword), items[Sword] == 3 ? MagicalSwordTile : SwordTile, items[Sword] - 1, true);
 
 			DrawText(context, MiniNesText.GameItems, Width / 2, 264, 16, RedBrush);
 			for(int i = 0; i < 9; i++) {
@@ -361,14 +361,14 @@ namespace Mesen.Controls
 		/// <summary>The sword can be thrown when all hearts are full: shows the 4 parts of its explosion around it</summary>
 		private void DrawSwordBeam(DrawingContext context, Rect area)
 		{
-			const double size = 30;
 			NesSprite spark = GetSprite(SwordBeamTile);
+			Rect corner = new(spark.GetContentSize(1.4));
 			for(int i = 0; i < 4; i++) {
 				bool right = (i & 1) != 0;
 				bool bottom = (i & 2) != 0;
 				Matrix transform = Matrix.CreateScale(right ? -1 : 1, bottom ? -1 : 1) * Matrix.CreateTranslation(right ? area.Right : area.X, bottom ? area.Bottom : area.Y);
 				using(context.PushTransform(transform)) {
-					spark.Draw(context, new Rect(0, 0, size, size), _colors[_flashPalette]);
+					spark.DrawContent(context, corner, _colors[_flashPalette]);
 				}
 			}
 		}
@@ -429,8 +429,8 @@ namespace Mesen.Controls
 			Rect area = new(12, y + 34, 216, 176);
 			context.DrawRectangle(DisabledBrush, null, area.Inflate(4), 4, 4);
 			_dungeonMap.Draw(context, area, hasMap, hasCompass, _mapColors,
-				cell => GetLink().Draw(context, cell, GetLinkColors(), true),
-				cell => GetSprite(TriforceTile).Draw(context, cell, _colors[2], true)
+				cell => GetLink().Draw(context, cell, GetLinkColors(), Brushes.Black),
+				cell => GetSprite(TriforceTile).Draw(context, cell, _colors[2], Brushes.White, true)
 			);
 		}
 
@@ -502,10 +502,10 @@ namespace Mesen.Controls
 			return sprite;
 		}
 
-		private void DrawItem(DrawingContext context, Rect area, bool enabled, int tile, int palette)
+		private void DrawItem(DrawingContext context, Rect area, bool enabled, int tile, int palette, bool centerContent = false)
 		{
 			//Items that were not found yet are shown as a dark silhouette
-			GetSprite(tile).Draw(context, area, enabled ? _colors[Math.Clamp(palette, 0, 2)] : DisabledSpriteColors);
+			GetSprite(tile).Draw(context, area, enabled ? _colors[Math.Clamp(palette, 0, 2)] : DisabledSpriteColors, null, centerContent);
 		}
 	}
 }
