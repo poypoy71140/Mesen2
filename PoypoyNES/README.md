@@ -44,6 +44,9 @@ Start règle les boutons, droite change l'image, A change le multitap, B revient
 Multitap automatique (d'après la base de jeux), NES Four Score ou adaptateur Famicom.
 Sans multitap, les manettes 3 et 4 jouent avec les joueurs 1 et 2.
 
+Quand 1 Up Controllers (ou un logiciel semblable) crée une copie Xbox 360 virtuelle de
+la manette, la copie est ignorée. Si elle appuie seule, elle redevient un joueur.
+
 ## Speedrun
 
 Super Mario Bros. (et ses variantes) : chrono, temps par niveau et record, gardé dans

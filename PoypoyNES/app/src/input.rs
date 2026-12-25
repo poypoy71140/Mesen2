@@ -5,12 +5,14 @@ use crate::config::Config;
 use crate::journal::log;
 use crate::lang::t;
 use crate::pads::{Key, Model};
+use crate::twins::{self, Census, Twins, View};
 use nes_core::nes::*;
 use sdl2::controller::{Axis, Button, GameController};
 use sdl2::joystick::{HatState, Joystick, PowerLevel};
 use sdl2::keyboard::{KeyboardState, Scancode};
 use sdl2::sys;
 use sdl2::{GameControllerSubsystem, JoystickSubsystem};
+use std::time::Instant;
 
 /// Bit ajouté aux boutons de la NES : retour au menu.
 pub const MENU: u16 = 0x100;
@@ -140,6 +142,18 @@ impl Pad {
             }
             Raw::Hat(n, d) => self.joy.hat(n).is_ok_and(|h| hat_bits(h) & d != 0),
         }
+    }
+    /// Se présente comme une Xbox 360, ce que font les manettes virtuelles.
+    fn x360(&self) -> bool {
+        (self.guid.get(8..12) == Some("5e04") && matches!(self.guid.get(16..20), Some("8e02" | "8f02")))
+            || self.name().contains("Xbox 360 Controller")
+    }
+    /// Boutons et croix enfoncés, un bit chacun, quel que soit le réglage.
+    fn down(&self) -> u64 {
+        let j = &self.joy;
+        let buttons = (0..j.num_buttons().min(56)).filter(|n| j.button(*n).unwrap_or(false)).map(|n| 1 << n).sum::<u64>();
+        let hat = if j.num_hats() > 0 { j.hat(0).map_or(0, hat_bits) } else { 0 };
+        buttons | (hat as u64) << 56
     }
     /// Première commande actionnée, pour l'écran de réglage.
     pub fn any(&self) -> Option<Raw> {
@@ -271,11 +285,15 @@ pub struct Input {
     joys: JoystickSubsystem,
     ctrls: GameControllerSubsystem,
     pub pads: Vec<Pad>,
+    /// Copies virtuelles d'une manette déjà présente : ni montrées, ni lues.
+    pub copies: Vec<Pad>,
+    twins: Twins,
+    census: Option<Census>,
 }
 
 impl Input {
     pub fn new(joys: JoystickSubsystem, ctrls: GameControllerSubsystem) -> Self {
-        Input { joys, ctrls, pads: Vec::new() }
+        Input { joys, ctrls, pads: Vec::new(), copies: Vec::new(), twins: Twins::default(), census: None }
     }
     /// Une manette vient d'être branchée ; rend sa place dans la liste.
     pub fn plug(&mut self, index: u32, cfg: &Config) -> Option<usize> {
@@ -286,7 +304,7 @@ impl Input {
                 return None;
             }
         };
-        if self.pads.iter().any(|p| p.id() == joy.instance_id()) {
+        if self.pads.iter().chain(&self.copies).any(|p| p.id() == joy.instance_id()) {
             return None;
         }
         let pad = self.ctrls.is_game_controller(index).then(|| self.ctrls.open(index).ok()).flatten();
@@ -306,18 +324,70 @@ impl Input {
         ) || guid.get(8..12) == Some("7e05");
         let auto_model = Model::guess(&joy.name(), &guid, joy.num_axes());
         let model = cfg.get(&format!("image.{guid}")).and_then(Model::from_key).unwrap_or(auto_model);
-        let player = (0..PLAYERS).find(|n| self.pads.iter().all(|p| p.player != *n)).unwrap_or(PLAYERS - 1);
+        let player = self.free_player();
         let new = Pad { joy, pad, labels, guid, rest, custom, player, model, auto_model, lit: 0 };
         log(format!("Manette connectée : {}", new.details()));
         new.show_player();
         self.pads.push(new);
+        self.count();
         Some(self.pads.len() - 1)
     }
-    pub fn unplug(&mut self, id: u32) {
-        if let Some(i) = self.pads.iter().position(|p| p.id() == id) {
-            let p = self.pads.remove(i);
-            log(format!("Manette déconnectée : {} (joueur {})", p.name(), p.player + 1));
+    fn free_player(&self) -> usize {
+        (0..PLAYERS).find(|n| self.pads.iter().all(|p| p.player != *n)).unwrap_or(PLAYERS - 1)
+    }
+    fn count(&mut self) {
+        if self.pads.iter().chain(&self.copies).any(Pad::x360) {
+            let census = twins::census();
+            if census != self.census {
+                log(match census {
+                    Some(c) => format!("Manettes Xbox 360 d'après Windows : {} virtuelles, {} vraies", c.simulated, c.real),
+                    None => "Manettes Xbox 360 : Windows ne dit pas si elles sont virtuelles".into(),
+                });
+            }
+            self.census = census;
         }
+    }
+    /// Met de côté les copies, et rend leur place à celles qui jouent pour de vrai.
+    /// Rend vrai si la liste des manettes a changé.
+    pub fn settle(&mut self) -> bool {
+        let all = self.pads.iter().chain(&self.copies);
+        let views: Vec<View> = all.map(|p| View { id: p.id(), x360: p.x360(), signed: p.guid.get(8..20) == Some("5e0400008f02"), down: p.down() }).collect();
+        let copies = self.twins.update(Instant::now(), &views, self.census);
+        let mut changed = false;
+        while let Some(i) = self.pads.iter().position(|p| copies.contains(&p.id())) {
+            let p = self.pads.remove(i);
+            log(format!("Copie virtuelle ignorée : {}, la vraie manette est déjà là", p.name()));
+            // La vraie manette prend le numéro libéré.
+            if let Some(o) = self.pads.iter_mut().filter(|o| o.player > p.player && !o.x360()).min_by_key(|o| o.player) {
+                o.player = p.player;
+                o.show_player();
+                log(format!("{} devient le joueur {}", o.name(), o.player + 1));
+            }
+            self.copies.push(p);
+            changed = true;
+        }
+        while let Some(i) = self.copies.iter().position(|p| !copies.contains(&p.id())) {
+            let mut p = self.copies.remove(i);
+            p.player = self.free_player();
+            p.show_player();
+            log(format!("{} n'est pas une copie : joueur {}", p.name(), p.player + 1));
+            self.pads.push(p);
+            changed = true;
+        }
+        changed
+    }
+    /// Rend vrai si une manette qui comptait vient de partir.
+    pub fn unplug(&mut self, id: u32) -> bool {
+        let shown = self.pads.iter().position(|p| p.id() == id).map(|i| self.pads.remove(i));
+        let hidden = self.copies.iter().position(|p| p.id() == id).map(|i| self.copies.remove(i));
+        let gone = shown.is_some();
+        if let Some(p) = shown {
+            log(format!("Manette déconnectée : {} (joueur {})", p.name(), p.player + 1));
+        } else if let Some(p) = hidden {
+            log(format!("Copie virtuelle disparue : {}", p.name()));
+        }
+        self.count();
+        gone
     }
     /// Donne le numéro suivant à cette manette ; celle qui l'avait prend l'ancien.
     pub fn next_player(&mut self, i: usize) {

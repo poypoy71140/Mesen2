@@ -538,6 +538,11 @@ impl App {
             }
         }
 
+        if let Some(p) = self.input.copies.first().filter(|_| order.len() <= 2) {
+            let text = format!("{} {}", t("Copie virtuelle ignorée :", "Virtual copy ignored:"), p.name());
+            self.g.center(&cut(&text, 80), r.cx(), r.bottom() - 40.0, 10.0, BAND);
+        }
+
         // Un appui court essaie le bouton, un appui long agit : tout est faisable à la manette.
         self.g.fill(R::new(0.0, h - 58.0, w, 58.0), DARK);
         let hold = t("Garde appuyé 1 s", "Hold for 1 s");

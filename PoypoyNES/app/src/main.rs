@@ -17,6 +17,7 @@ mod pacer;
 mod pads;
 mod panels;
 mod speedrun;
+mod twins;
 mod video;
 mod zelda_map;
 
@@ -295,6 +296,13 @@ fn run() -> Result<(), String> {
         for e in pump.poll_iter() {
             app.event(e);
         }
+        // Pas pendant un réglage : la manette en cours changerait de place dans la liste.
+        if !matches!(app.popup, Some(Popup::Setup { .. })) && app.input.settle() {
+            app.toast = None;
+            if let Some(p) = app.input.pads.last().filter(|_| app.popup.is_none()) {
+                app.say(format!("{} {} : {}", t("Joueur", "Player"), p.player + 1, p.name()));
+            }
+        }
         let four = app.session.as_ref().is_some_and(|s| is_four(s.nes.expansion));
         // En dehors du jeu, chaque manette compte, quel que soit son numéro.
         app.buttons = app.input.read(&pump.keyboard_state(), four);
@@ -551,7 +559,9 @@ impl App {
                 }
             }
             Event::JoyDeviceRemoved { which, .. } => {
-                self.input.unplug(which);
+                if !self.input.unplug(which) {
+                    return;
+                }
                 if matches!(self.popup, Some(Popup::Setup { .. })) {
                     self.popup = None;
                 } else if self.screen == Screen::Playing {
