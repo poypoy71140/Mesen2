@@ -256,6 +256,27 @@ extern "C" {
 		}
 	}
 
+	DllExport bool __stdcall GetFrameThumbnail(uint32_t* buffer, uint32_t width, uint32_t height)
+	{
+		return _emu->GetVideoRenderer() && _emu->GetVideoRenderer()->GetFrameThumbnail(buffer, width, height);
+	}
+
+	DllExport bool __stdcall ReadConsoleMemory(MemoryType type, uint32_t offset, uint8_t* buffer, uint32_t length)
+	{
+		//Keep a reference to the console to ensure the memory isn't released while it's being read
+		shared_ptr<IConsole> console = _emu->GetConsole();
+		if(!console) {
+			return false;
+		}
+
+		ConsoleMemoryInfo memory = _emu->GetMemory(type);
+		if(!memory.Memory || offset + length > memory.Size) {
+			return false;
+		}
+		memcpy(buffer, (uint8_t*)memory.Memory + offset, length);
+		return true;
+	}
+
 	DllExport double __stdcall GetAspectRatio()
 	{
 		return _emu->GetSettings()->GetAspectRatio(_emu->GetRegion(), _emu->GetVideoDecoder()->GetBaseFrameInfo(true));

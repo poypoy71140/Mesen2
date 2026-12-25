@@ -18,7 +18,7 @@ namespace Mesen.Utilities
 {
 	public static class LoadRomHelper
 	{
-		public static async void LoadRom(ResourcePath romPath, ResourcePath? patchPath = null)
+		public static async void LoadRom(ResourcePath romPath, ResourcePath? patchPath = null, string? stateFile = null)
 		{
 			if(FolderHelper.IsArchiveFile(romPath)) {
 				ResourcePath? selectedRom = await SelectRomWindow.Show(romPath);
@@ -39,10 +39,10 @@ namespace Mesen.Utilities
 				}
 			}
 
-			InternalLoadRom(romPath, patchPath);
+			InternalLoadRom(romPath, patchPath, stateFile);
 		}
 
-		private static void InternalLoadRom(ResourcePath romPath, ResourcePath? patchPath)
+		private static void InternalLoadRom(ResourcePath romPath, ResourcePath? patchPath, string? stateFile)
 		{
 			//Temporarily hide selection screen to allow displaying error messages
 			MainWindowViewModel.Instance.RecentGames.Visible = false;
@@ -52,6 +52,9 @@ namespace Mesen.Utilities
 				if(EmuApi.LoadRom(romPath, patchPath)) {
 					ConfigManager.Config.RecentFiles.AddRecentFile(romPath, patchPath);
 					ConfigManager.Config.Save();
+					if(stateFile != null) {
+						EmuApi.LoadStateFile(stateFile);
+					}
 				}
 				ShowSelectionOnScreenAfterError();
 			});
@@ -73,7 +76,7 @@ namespace Mesen.Utilities
 
 		private static void ShowSelectionOnScreenAfterError()
 		{
-			if(ConfigManager.Config.Preferences.GameSelectionScreenMode != GameSelectionMode.Disabled) {
+			if(ConfigManager.Config.Preferences.ShowGameSelectionScreen) {
 				Thread.Sleep(3100);
 				if(!EmuApi.IsRunning()) {
 					//No game was loaded, show game selection screen again after ~3 seconds

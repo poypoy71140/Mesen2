@@ -6,6 +6,7 @@ using Avalonia.Markup.Xaml;
 using Avalonia.Threading;
 using Mesen.ViewModels;
 using Mesen.Config;
+using Mesen.Config.Shortcuts;
 using System;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
@@ -50,6 +51,8 @@ namespace Mesen.Windows
 
 		private Panel _rendererPanel;
 		private NativeRenderer _renderer;
+		private MiniNesFrame _gameFrame;
+		private GamePanel _gamePanel;
 		private SoftwareRendererView _softwareRenderer;
 		private Size _rendererSize;
 		private bool _usesSoftwareRenderer;
@@ -103,6 +106,9 @@ namespace Mesen.Windows
 			_rendererPanel.LayoutUpdated += RendererPanel_LayoutUpdated;
 
 			_renderer = this.GetControl<NativeRenderer>("Renderer");
+			_gameFrame = this.GetControl<MiniNesFrame>("GameFrame");
+			_gamePanel = this.GetControl<GamePanel>("GamePanel");
+			_gamePanel.ActiveChanged += ResizeRenderer;
 			_softwareRenderer = this.GetControl<SoftwareRendererView>("SoftwareRenderer");
 			_audioPlayer = this.GetControl<ContentControl>("AudioPlayer");
 			_mainMenu = this.GetControl<MainMenuView>("MainMenu");
@@ -198,7 +204,10 @@ namespace Mesen.Windows
 		{
 			string? filename = e.Data.GetFiles()?.FirstOrDefault()?.Path.LocalPath;
 			if(filename != null) {
-				if(File.Exists(filename)) {
+				if(MiniNesLibrary.IsImageFile(filename) && _model.RecentGames.Visible && _model.RecentGames.ShowMiniNes) {
+					//Image dropped on the home screen, use it as the selected game's box art
+					this.FindDescendantOfType<MiniNesView>()?.SetCover(filename);
+				} else if(File.Exists(filename)) {
 					LoadRomHelper.LoadFile(filename);
 					Activate();
 				} else {
@@ -230,7 +239,11 @@ namespace Mesen.Windows
 
 			//Focus on the recent games dialog if it's visible
 			//This also enables keyboard/gamepad navigation on the selection screen without having to click it first
-			this.FindDescendantOfType<StateGrid>()?.Focus();
+			if(_model.RecentGames.ShowMiniNes) {
+				this.FindDescendantOfType<MiniNesView>()?.Focus();
+			} else {
+				this.FindDescendantOfType<StateGrid>()?.Focus();
+			}
 
 			Task.Run(() => {
 				CommandLineHelper cmdLine = new CommandLineHelper(Program.CommandLineArgs, true);
@@ -329,6 +342,10 @@ namespace Mesen.Windows
 							_model.RecentGames.Visible = false;
 							if(IsKeyboardFocusWithin || IsActive || ApplicationHelper.GetActiveOrMainWindow() == this) {
 								this.GetControl<Panel>("RendererPanel").Focus();
+							}
+
+							if(ConfigManager.Config.Preferences.MiniNesInterface) {
+								ShowHomeScreenShortcut();
 							}
 
 							DispatcherTimer.RunOnce(() => {
@@ -452,7 +469,7 @@ namespace Mesen.Windows
 			double dpiScale = LayoutHelper.GetLayoutScale(this);
 			FrameInfo baseScreenSize = EmuApi.GetBaseScreenSize();
 			if(WindowState == WindowState.Normal) {
-				double menuHeight = ConfigManager.Config.Preferences.AutoHideMenu ? 0 : _mainMenu.Bounds.Height;
+				double menuHeight = ConfigManager.Config.Preferences.IsMenuAutoHidden ? 0 : _mainMenu.Bounds.Height;
 				double height = ClientSize.Height - menuHeight - _audioPlayer.Bounds.Height;
 				if(baseScreenSize.Width == _prevScreenSize.Height && baseScreenSize.Height == _prevScreenSize.Width) {
 					//Rotation, swap sizes without changing scale
@@ -498,7 +515,7 @@ namespace Mesen.Windows
 				_rendererSize = new Size();
 
 				//When menu is set to auto-hide, don't count its height when calculating the window's final size
-				double menuHeight = ConfigManager.Config.Preferences.AutoHideMenu ? 0 : _mainMenu.Bounds.Height;
+				double menuHeight = ConfigManager.Config.Preferences.IsMenuAutoHidden ? 0 : _mainMenu.Bounds.Height;
 
 				double width = Math.Max(MinWidth, Math.Round(screenSize.Height * aspectRatio * scale) / dpiScale);
 				double height = Math.Max(MinHeight, screenSize.Height * scale / dpiScale);
@@ -551,6 +568,10 @@ namespace Mesen.Windows
 			_renderer.Height = height;
 			_model.SoftwareRenderer.Width = width;
 			_model.SoftwareRenderer.Height = height;
+
+			bool showFrame = !_model.RecentGames.Visible && (WindowState is WindowState.FullScreen or WindowState.Maximized);
+			_gamePanel.Update(_model.RomInfo, new Size(width, height), showFrame);
+			_gameFrame.Update(new Size(width, height), showFrame && !_gamePanel.IsActive);
 		}
 
 		private void OnWindowStateChanged()
@@ -720,6 +741,14 @@ namespace Mesen.Windows
 				ConfigApi.SetEmulationFlag(EmulationFlags.InBackground, !IsActive);
 				InputApi.ResetKeyState();
 			}
+		}
+
+		private void ShowHomeScreenShortcut()
+		{
+			//Remind the user how to go back to the home screen
+			KeyCombination? keys = ConfigManager.Config.Preferences.ShortcutKeys.Find(s => s.Shortcut == EmulatorShortcut.PowerOff)?.KeyCombination;
+			string? keyName = keys == null || keys.IsEmpty ? null : keys.ToString();
+			EmuApi.DisplayMessage(MiniNesText.HomeScreen, MiniNesText.HomeScreenInfo(keyName));
 		}
 
 		private void timerUpdateBackgroundFlag(object? sender, EventArgs e)

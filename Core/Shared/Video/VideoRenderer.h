@@ -57,6 +57,14 @@ private:
 	RenderedFrame _lastFrame;
 	SimpleLock _frameLock;
 
+	//Resized copy of the last frame, only updated when requested
+	vector<uint32_t> _thumbnail;
+	uint32_t _thumbnailWidth = 0;
+	uint32_t _thumbnailHeight = 0;
+	bool _needThumbnail = false;
+	bool _thumbnailReady = false;
+	SimpleLock _thumbnailLock;
+
 	safe_ptr<IVideoRecorder> _recorder;
 
 	void RenderThread();
@@ -65,6 +73,7 @@ private:
 	FrameInfo GetEmuHudSize(FrameInfo baseFrameSize);
 
 	void ProcessAviRecording(RenderedFrame& frame);
+	void UpdateThumbnail(RenderedFrame& frame);
 
 public:
 	VideoRenderer(Emulator* emu);
@@ -81,6 +90,10 @@ public:
 
 	void UpdateFrame(RenderedFrame& frame);
 	void ClearFrame();
+
+	//Returns a resized copy of a recent frame, and requests a new one. Returns false if no new frame is available
+	bool GetFrameThumbnail(uint32_t* buffer, uint32_t width, uint32_t height);
+
 	void RegisterRenderingDevice(IRenderingDevice *renderer);
 	void UnregisterRenderingDevice(IRenderingDevice *renderer);
 

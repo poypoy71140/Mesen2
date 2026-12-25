@@ -9,6 +9,10 @@ class Emulator;
 
 class EmuSettings final : public ISerializable
 {
+public:
+	//Maximum number of key combinations that can be assigned to the same shortcut
+	static constexpr int ShortcutKeySetCount = 24;
+
 private:
 	Emulator* _emu;
 	std::mt19937 _mt;
@@ -40,8 +44,9 @@ private:
 	string _saveStateFolder;
 	string _screenshotFolder;
 
-	std::unordered_map<uint32_t, KeyCombination> _emulatorKeys[3];
-	std::unordered_map<uint32_t, vector<KeyCombination>> _shortcutSupersets[3];
+	//The last set is reserved for fake shortcuts (see ClearShortcutKeys)
+	std::unordered_map<uint32_t, KeyCombination> _emulatorKeys[ShortcutKeySetCount + 1];
+	std::unordered_map<uint32_t, vector<KeyCombination>> _shortcutSupersets[ShortcutKeySetCount + 1];
 
 	SimpleLock _updateShortcutsLock;
 

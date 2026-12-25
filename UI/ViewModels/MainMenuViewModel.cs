@@ -58,7 +58,7 @@ namespace Mesen.ViewModels
 			MainWindow = windowModel;
 		}
 
-		private void OpenConfig(MainWindow wnd, ConfigWindowTab tab)
+		public void OpenConfig(MainWindow wnd, ConfigWindowTab tab)
 		{
 			if(_cfgWindow == null) {
 				_cfgWindow = new ConfigWindow(tab);
@@ -73,9 +73,9 @@ namespace Mesen.ViewModels
 		private void cfgWindow_Closed(object? sender, EventArgs e)
 		{
 			_cfgWindow = null;
-			if(ConfigManager.Config.Preferences.GameSelectionScreenMode == GameSelectionMode.Disabled && MainWindow.RecentGames.Visible) {
+			if(!ConfigManager.Config.Preferences.ShowGameSelectionScreen && MainWindow.RecentGames.Visible) {
 				MainWindow.RecentGames.Visible = false;
-			} else if(ConfigManager.Config.Preferences.GameSelectionScreenMode != GameSelectionMode.Disabled && !IsGameRunning) {
+			} else if(ConfigManager.Config.Preferences.ShowGameSelectionScreen && !IsGameRunning) {
 				MainWindow.RecentGames.Init(GameScreenMode.RecentGames);
 			}
 		}
@@ -404,6 +404,7 @@ namespace Mesen.ViewModels
 						GetAspectRatioMenuItem(VideoAspectRatio.PAL),
 						GetAspectRatioMenuItem(VideoAspectRatio.Standard),
 						GetAspectRatioMenuItem(VideoAspectRatio.Widescreen),
+						GetAspectRatioMenuItem(VideoAspectRatio.WidescreenZoom),
 						new ContextMenuSeparator(),
 						GetAspectRatioMenuItem(VideoAspectRatio.Custom),
 					}
@@ -762,6 +763,18 @@ namespace Mesen.ViewModels
 				GetVideoRecorderMenu(wnd),
 
 				new ContextMenuSeparator(),
+
+				new MainMenuAction() {
+					ActionType = ActionType.MiniNesInterface,
+					IsSelected = () => ConfigManager.Config.Preferences.MiniNesInterface,
+					OnClick = () => {
+						ConfigManager.Config.Preferences.MiniNesInterface = !ConfigManager.Config.Preferences.MiniNesInterface;
+						ConfigManager.Config.Preferences.ApplyConfig();
+						if(!IsGameRunning) {
+							MainWindow.RecentGames.Init(GameScreenMode.RecentGames);
+						}
+					}
+				},
 
 				new MainMenuAction() {
 					ActionType = ActionType.SpeedrunMode,

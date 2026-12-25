@@ -35,7 +35,7 @@ namespace Mesen.Utilities
 
 						await MessageBox.Show(null, msg, "", MessageBoxButtons.OK, result.State == RomTestState.Failed ? MessageBoxIcon.Error : MessageBoxIcon.Info);
 						
-						MainWindowViewModel.Instance.RecentGames.Visible = ConfigManager.Config.Preferences.GameSelectionScreenMode != GameSelectionMode.Disabled;
+						MainWindowViewModel.Instance.RecentGames.Visible = ConfigManager.Config.Preferences.ShowGameSelectionScreen;
 					});
 				});
 			}

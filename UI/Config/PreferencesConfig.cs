@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json.Serialization;
 using System.Threading.Tasks;
 using ReactiveUI.Fody.Helpers;
 using Avalonia.Styling;
@@ -69,6 +70,22 @@ namespace Mesen.Config
 		[Reactive] public bool DisableOsd { get; set; } = false;
 		[Reactive] public HudDisplaySize HudSize { get; set; } = HudDisplaySize.Fixed;
 		[Reactive] public GameSelectionMode GameSelectionScreenMode { get; set; } = GameSelectionMode.ResumeState;
+
+		[Reactive] public bool MiniNesInterface { get; set; } = true;
+		[Reactive] public MiniNesLanguage MiniNesLanguage { get; set; } = MiniNesLanguage.Auto;
+		[Reactive] public bool MiniNesFrame { get; set; } = true;
+		[Reactive] public bool MiniNesDownloadCovers { get; set; } = true;
+		[Reactive] public bool MiniNesSortByDate { get; set; } = false;
+		public List<UInt16> MiniNesHomeButtons { get; set; } = new();
+		public UInt32 MiniNesSmbLevels { get; set; } = 0;
+		public UInt32 MiniNesSmb3Worlds { get; set; } = 0;
+		public UInt32 MiniNesSmb3MarioDeaths { get; set; } = 0;
+		public UInt32 MiniNesSmb3LuigiDeaths { get; set; } = 0;
+		public bool MiniNesShortcutInitialized { get; set; } = false;
+
+		//The Mini NES interface always uses a home screen and only shows the menu bar on demand
+		[JsonIgnore] public bool ShowGameSelectionScreen => MiniNesInterface || GameSelectionScreenMode != GameSelectionMode.Disabled;
+		[JsonIgnore] public bool IsMenuAutoHidden => MiniNesInterface || AutoHideMenu;
 
 		[Reactive] public FontAntialiasing FontAntialiasing { get; set; } = FontAntialiasing.SubPixelAntialias;
 		[Reactive] public FontConfig MesenFont { get; set; } = new FontConfig() { FontFamily = "Microsoft Sans Serif", FontSize = 11 };
@@ -165,6 +182,77 @@ namespace Mesen.Config
 					AddShortcut(new ShortcutKeyInfo { Shortcut = value });
 				}
 			}
+
+			InitializeMiniNesShortcut();
+		}
+
+		private void InitializeMiniNesShortcut()
+		{
+			//Assign keys to "Power Off" (returns to the home screen), unless the user already configured it
+			if(!MiniNesInterface || MiniNesShortcutInitialized) {
+				return;
+			}
+			MiniNesShortcutInitialized = true;
+
+			ShortcutKeyInfo? shortcut = ShortcutKeys.Find(s => s.Shortcut == EmulatorShortcut.PowerOff);
+			if(shortcut == null || !shortcut.KeyCombination.IsEmpty || !shortcut.KeyCombination2.IsEmpty) {
+				return;
+			}
+
+			UInt16 home = InputApi.GetKeyCode("Home");
+			if(home != 0 && !ShortcutKeys.Exists(s => s.KeyCombination.Key1 == home || s.KeyCombination2.Key1 == home)) {
+				shortcut.KeyCombination = new KeyCombination() { Key1 = home };
+			}
+
+			UInt16 select = InputApi.GetKeyCode(OperatingSystem.IsWindows() ? "Pad1 Back" : "Pad1 Select");
+			UInt16 start = InputApi.GetKeyCode("Pad1 Start");
+			if(select != 0 && start != 0) {
+				shortcut.KeyCombination2 = new KeyCombination() { Key1 = select, Key2 = start };
+			}
+		}
+
+		/// <summary>
+		/// Returns the gamepad buttons (Select+Start, or the button selected by the user) that return to the home screen.
+		/// Keyboard keys are ignored because they can be used for something else on another console.
+		/// </summary>
+		private List<KeyCombination> GetHomeScreenCombinations()
+		{
+			const UInt16 firstGamepadKey = 0x1000;
+			List<KeyCombination> result = new();
+
+			void Add(UInt16 select, UInt16 start)
+			{
+				if(select < firstGamepadKey || start < firstGamepadKey || select == start) {
+					return;
+				}
+
+				bool IsSame(KeyCombination c) => c.Key3 == 0 && ((c.Key1 == select && c.Key2 == start) || (c.Key1 == start && c.Key2 == select));
+				if(!result.Exists(IsSame) && !ShortcutKeys.Exists(s => IsSame(s.KeyCombination) || IsSame(s.KeyCombination2))) {
+					result.Add(new KeyCombination() { Key1 = select, Key2 = start });
+				}
+			}
+
+			//Use the buttons selected by the user first
+			Configuration cfg = ConfigManager.Config;
+			ControllerConfig[] controllers = { cfg.Nes.Port1, cfg.Nes.Port2, cfg.Snes.Port1, cfg.Gameboy.Controller, cfg.Gba.Controller, cfg.PcEngine.Port1 };
+			foreach(ControllerConfig controller in controllers) {
+				foreach(KeyMapping mapping in new KeyMapping[] { controller.Mapping1, controller.Mapping2, controller.Mapping3, controller.Mapping4 }) {
+					Add(mapping.Select, mapping.Start);
+				}
+			}
+
+			foreach(UInt16 key in MiniNesHomeButtons) {
+				result.Add(new KeyCombination() { Key1 = key });
+			}
+
+			//Then add the usual select/start buttons, in case they aren't mapped
+			for(int i = 1; i <= 4; i++) {
+				Add(InputApi.GetKeyCode($"Pad{i} {(OperatingSystem.IsWindows() ? "Back" : "Select")}"), InputApi.GetKeyCode($"Pad{i} Start"));
+				if(OperatingSystem.IsWindows()) {
+					Add(InputApi.GetKeyCode($"Joy{i} But9"), InputApi.GetKeyCode($"Joy{i} But10"));
+				}
+			}
+			return result;
 		}
 
 		public void UpdateFileAssociations()
@@ -230,6 +318,11 @@ namespace Mesen.Config
 					shortcutKeys.Add(new InteropShortcutKeyInfo(shortcutInfo.Shortcut, shortcutInfo.KeyCombination2.ToInterop()));
 				}
 			}
+			if(MiniNesInterface) {
+				foreach(KeyCombination keys in GetHomeScreenCombinations()) {
+					shortcutKeys.Add(new InteropShortcutKeyInfo(EmulatorShortcut.PowerOff, keys.ToInterop()));
+				}
+			}
 			ConfigApi.SetShortcutKeys(shortcutKeys.ToArray(), (UInt32)shortcutKeys.Count);
 
 			ConfigApi.SetPreferences(new InteropPreferencesConfig() {
@@ -244,7 +337,7 @@ namespace Mesen.Config
 				PauseOnMovieEnd = PauseOnMovieEnd,
 				ShowMovieIcons = ShowMovieIcons,
 				ShowTurboRewindIcons = ShowTurboRewindIcons,
-				DisableGameSelectionScreen = GameSelectionScreenMode == GameSelectionMode.Disabled,
+				DisableGameSelectionScreen = !ShowGameSelectionScreen,
 				HudSize = HudSize,
 				SaveFolderOverride = OverrideSaveDataFolder ? SaveDataFolder : "",
 				SaveStateFolderOverride = OverrideSaveStateFolder ? SaveStateFolder : "",
@@ -273,6 +366,13 @@ namespace Mesen.Config
 		Disabled,
 		ResumeState,
 		PowerOn
+	}
+
+	public enum MiniNesLanguage
+	{
+		Auto,
+		English,
+		French
 	}
 
 	public enum HudDisplaySize

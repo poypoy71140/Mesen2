@@ -3,6 +3,7 @@
 #include "Shared/Interfaces/INotificationListener.h"
 #include "Shared/SettingTypes.h"
 #include "Utilities/SimpleLock.h"
+#include "Shared/EmuSettings.h"
 #include "Utilities/Timer.h"
 
 class Emulator;
@@ -27,8 +28,8 @@ private:
 	atomic<bool> _repeatStarted;
 	atomic<bool> _needRepeat;
 
-	unordered_set<uint32_t> _keysDown[2];
-	unordered_set<uint32_t> _prevKeysDown[2];
+	unordered_set<uint32_t> _keysDown[EmuSettings::ShortcutKeySetCount];
+	unordered_set<uint32_t> _prevKeysDown[EmuSettings::ShortcutKeySetCount];
 	
 	void CheckMappedKeys();
 	

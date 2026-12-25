@@ -203,7 +203,8 @@ namespace Mesen.Config
 		PAL = 3,
 		Standard = 4,
 		Widescreen = 5,
-		Custom = 6
+		Custom = 6,
+		WidescreenZoom = 7 //Regular aspect ratio, with information about the game on each side (name is kept to preserve existing settings)
 	}
 
 	public enum ScreenRotation

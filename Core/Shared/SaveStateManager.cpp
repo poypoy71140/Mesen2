@@ -15,6 +15,7 @@
 #include "Shared/Video/VideoDecoder.h"
 #include "Shared/Video/VideoRenderer.h"
 #include "Shared/Video/BaseVideoFilter.h"
+#include "NES/NesDefaultVideoFilter.h"
 
 SaveStateManager::SaveStateManager(Emulator* emu)
 {
@@ -347,8 +348,7 @@ int32_t SaveStateManager::GetSaveStatePreview(string saveStatePath, uint8_t* png
 			return -1;
 		}
 
-		//Skip console type field
-		stream.seekg(4, ios::cur);
+		ConsoleType stateConsoleType = (ConsoleType)ReadValue(stream);
 
 		vector<uint8_t> frameData;
 		RenderedFrame frame;
@@ -357,7 +357,13 @@ int32_t SaveStateManager::GetSaveStatePreview(string saveStatePath, uint8_t* png
 			baseFrameInfo.Width = frame.Width;
 			baseFrameInfo.Height = frame.Height;
 			
-			unique_ptr<BaseVideoFilter> filter(_emu->GetVideoFilter(true));
+			unique_ptr<BaseVideoFilter> filter;
+			if(!_emu->GetConsole() && stateConsoleType == ConsoleType::Nes) {
+				//No game is running (e.g previews on the home screen) - NES frames contain palette indexes and need the NES filter
+				filter.reset(new NesDefaultVideoFilter(_emu));
+			} else {
+				filter.reset(_emu->GetVideoFilter(true));
+			}
 			filter->SetBaseFrameInfo(baseFrameInfo);
 			FrameInfo frameInfo = filter->SendFrame((uint16_t*)frameData.data(), 0, 0, nullptr);
 
