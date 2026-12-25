@@ -1,0 +1,17 @@
+[package]
+name = "poypoynes"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+nes-core = { path = "../core" }
+fontdue = "0.9"
+
+[dependencies.sdl2]
+version = "0.37"
+default-features = false
+features = ["bundled", "static-link", "unsafe_textures"]
+
+[target.'cfg(windows)'.dependencies]
+rfd = "0.15"
