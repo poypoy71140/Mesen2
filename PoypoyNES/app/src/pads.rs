@@ -168,7 +168,7 @@ impl Model {
     pub fn has_sticks(self) -> bool {
         self.shows(Key::StickL)
     }
-    fn shows(self, k: Key) -> bool {
+    pub fn shows(self, k: Key) -> bool {
         info(self).spots.iter().any(|s| s.0 == k)
     }
 
@@ -213,7 +213,7 @@ impl Model {
     }
 
     /// Nom écrit sur le bouton.
-    fn label(self, k: Key) -> &'static str {
+    pub fn label(self, k: Key) -> &'static str {
         let nintendo = !matches!(self, Model::Xbox | Model::Ps4 | Model::Ps5);
         let ps = matches!(self, Model::Ps4 | Model::Ps5);
         match k {

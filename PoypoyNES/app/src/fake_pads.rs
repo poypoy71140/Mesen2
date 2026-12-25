@@ -12,11 +12,13 @@ const BUTTONS: u16 = 15;
 pub struct Fake {
     file: PathBuf,
     ids: Vec<SDL_JoystickID>,
+    /// Comme sur une vraie manette Switch, les gâchettes ne disent leur repos qu'au premier appui.
+    touched: bool,
 }
 
 impl Fake {
     pub fn new(file: PathBuf) -> Self {
-        Fake { file, ids: Vec::new() }
+        Fake { file, ids: Vec::new(), touched: false }
     }
     pub fn tick(&mut self) {
         let text = std::fs::read_to_string(&self.file).unwrap_or_default();
@@ -36,6 +38,8 @@ impl Fake {
                 d.version = 1;
                 d.type_ = (l[3] == "1") as u16;
                 d.nbuttons = BUTTONS;
+                d.naxes = 6;
+                d.axis_mask = 0x3F;
                 d.vendor_id = hex(l[1]) as u16;
                 d.product_id = hex(l[2]) as u16;
                 d.button_mask = 0x7FFF;
@@ -46,6 +50,10 @@ impl Fake {
             for (l, id) in lines.iter().zip(&self.ids) {
                 let joy = SDL_JoystickFromInstanceID(*id);
                 if !joy.is_null() {
+                    self.touched |= hex(l[4]) != 0;
+                    for axis in [4, 5].into_iter().filter(|_| self.touched) {
+                        SDL_JoystickSetVirtualAxis(joy, axis, i16::MIN);
+                    }
                     for b in 0..BUTTONS as i32 {
                         SDL_JoystickSetVirtualButton(joy, b, (hex(l[4]) >> b & 1) as u8);
                     }

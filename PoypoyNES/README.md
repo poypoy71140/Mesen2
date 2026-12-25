@@ -39,7 +39,8 @@ options permettent de couper ; seul le nom du jeu est demandé au site).
 
 L'écran « Manettes » montre jusqu'à quatre manettes et allume les boutons appuyés. Un
 appui court essaie un bouton, un appui d'une seconde agit : Select change le joueur,
-Start règle les boutons, droite change l'image, A change le multitap, B revient.
+Start règle les boutons un par un, gauche choisit ceux qui sautent (A) et
+courent (B), droite change l'image, A change le multitap, B revient.
 
 Multitap automatique (d'après la base de jeux), NES Four Score ou adaptateur Famicom.
 Sans multitap, les manettes 3 et 4 jouent avec les joueurs 1 et 2.

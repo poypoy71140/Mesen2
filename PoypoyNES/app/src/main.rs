@@ -89,6 +89,7 @@ enum Act {
     PadPlayer(usize),
     PadModel(usize),
     PadSetup(usize),
+    PadScheme(usize),
     Multitap,
     CopyLog,
     CopyPrevious,
@@ -552,7 +553,7 @@ impl App {
                     let (name, known, player) = (p.name(), p.known(), p.player + 1);
                     if !known && self.screen == Screen::Home && self.popup.is_none() {
                         // Manette inconnue : on demande tout de suite ses boutons.
-                        self.popup = Some(Popup::setup(i));
+                        self.open_setup(i, false);
                     } else if !matches!(self.popup, Some(Popup::Pads { .. })) {
                         self.say(format!("{} {player} : {name}", t("Joueur", "Player")));
                     }
@@ -893,9 +894,13 @@ impl App {
         let c = &s.nes.cpu;
         notes += &format!("Processeur : PC {:04X} A {:02X} X {:02X} Y {:02X} SP {:02X} P {:02X}\n", c.pc, c.a, c.x, c.y, c.sp, c.p);
         notes += &format!(
-            "Images/s : {:.1}, écran {:.2} Hz, son d'avance {:.0} ms\n\nBoutons des {MEMORY_SECONDS} dernières secondes :\n",
+            "Images/s : {:.1}, écran {:.2} Hz, son d'avance {:.0} ms\n",
             self.fps_count.2, self.pacer.refresh(), self.audio_level / RATE as f64 * 1000.0
         );
+        for p in &self.input.pads {
+            notes += &format!("Manette : {}\n", p.details());
+        }
+        notes += &format!("\nBoutons des {MEMORY_SECONDS} dernières secondes :\n");
         for (f, player, b) in &self.input_memory {
             notes += &format!("image {f} (il y a {}), joueur {} : {}\n", self.frame_no - f, player + 1, input::names(*b));
         }

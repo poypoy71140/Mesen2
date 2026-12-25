@@ -72,7 +72,11 @@ pub struct Pad {
     guid: String,
     /// Position des axes au repos : certaines gâchettes reposent à une extrémité.
     rest: Vec<i16>,
+    /// Axes des gâchettes : au repos ils sont à fond d'un côté, ou à zéro avant le premier appui.
+    triggers: Vec<u32>,
     custom: Option<Map>,
+    /// Rang dans `schemes` : quels boutons font A et B.
+    scheme: usize,
     pub player: usize,
     pub model: Model,
     pub auto_model: Model,
@@ -91,6 +95,24 @@ fn hat_bits(h: HatState) -> u8 {
         HatState::RightDown => 6,
         HatState::LeftUp => 9,
         HatState::LeftDown => 12,
+    }
+}
+
+/// Boutons qui font A ; les autres du losange font B.
+type Scheme = [Key; 2];
+const RIGHT: Scheme = [Key::East, Key::North];
+const BOTTOM: Scheme = [Key::South, Key::East];
+const SWAPPED: Scheme = [Key::South, Key::West];
+const XBOX: Scheme = [Key::South, Key::North];
+const XBOX_SWAPPED: Scheme = [Key::East, Key::West];
+const FACE: [Key; 4] = [Key::East, Key::South, Key::North, Key::West];
+
+/// Choix de A et B proposés, le premier étant l'habituel. `labels` : manette Nintendo.
+fn schemes(labels: bool, diamond: bool) -> &'static [Scheme] {
+    match (labels, diamond) {
+        (true, true) => &[RIGHT, BOTTOM, SWAPPED],
+        (true, false) => &[RIGHT, SWAPPED],
+        _ => &[XBOX, XBOX_SWAPPED],
     }
 }
 
@@ -129,13 +151,14 @@ impl Pad {
         let (axes, hats) = (j.num_axes(), j.num_hats());
         let id = &self.guid;
         format!(
-            "{}, joueur {}, image {}, {kind}, {} boutons, {axes} axes, {hats} croix, {id}, repos {:?}, {}",
-            self.name(), self.player + 1, self.model.key(), j.num_buttons(), self.rest, self.power()
+            "{}, joueur {}, image {}, {kind}, {}, {} boutons, {axes} axes, {hats} croix, {id}, repos {:?}, {}",
+            self.name(), self.player + 1, self.model.key(), self.scheme_text(), j.num_buttons(), self.rest, self.power()
         )
     }
     pub fn held(&self, r: Raw) -> bool {
         match r {
             Raw::Button(n) => self.joy.button(n).unwrap_or(false),
+            Raw::Axis(n, plus) if self.triggers.contains(&n) => plus && self.joy.axis(n).unwrap_or(0) > 8_000,
             Raw::Axis(n, plus) => {
                 let v = self.joy.axis(n).unwrap_or(0) as i32 - *self.rest.get(n as usize).unwrap_or(&0) as i32;
                 if plus { v > 14_000 } else { v < -14_000 }
@@ -156,11 +179,28 @@ impl Pad {
         buttons | (hat as u64) << 56
     }
     /// Première commande actionnée, pour l'écran de réglage.
-    pub fn any(&self) -> Option<Raw> {
+    pub fn any(&self, ignored: &[Raw]) -> Option<Raw> {
         let j = &self.joy;
         let hats = (0..j.num_hats()).flat_map(|n| [1, 2, 4, 8].map(|d| Raw::Hat(n, d)));
         let axes = (0..j.num_axes()).flat_map(|n| [Raw::Axis(n, false), Raw::Axis(n, true)]);
-        (0..j.num_buttons()).map(Raw::Button).chain(hats).chain(axes).find(|r| self.held(*r))
+        (0..j.num_buttons()).map(Raw::Button).chain(hats).chain(axes).find(|r| self.held(*r) && !ignored.contains(r))
+    }
+
+    fn scheme(&self) -> Scheme {
+        let all = schemes(self.labels, self.model.shows(Key::North));
+        *all.get(self.scheme).unwrap_or(&all[0])
+    }
+    /// « A = A ou X, B = B ou Y », ou vide pour une manette réglée bouton par bouton.
+    pub fn scheme_text(&self) -> String {
+        if self.custom.is_some() || self.pad.is_none() {
+            return t("boutons réglés", "custom buttons").into();
+        }
+        let a = self.scheme();
+        let list = |on: bool| {
+            let keys = FACE.iter().filter(|k| self.model.shows(**k) && a.contains(k) == on);
+            keys.map(|k| self.model.label(*k)).collect::<Vec<_>>().join(t(" ou ", " or "))
+        };
+        format!("{} {}, {} {}", t("SAUT A :", "JUMP A:"), list(true), t("COURSE B :", "RUN B:"), list(false))
     }
 
     /// Lit la manette : rend les boutons pour la console et note ceux à allumer sur l'image.
@@ -191,11 +231,13 @@ impl Pad {
             } else {
                 [Key::South, Key::East, Key::West, Key::North]
             };
+            let scheme = self.scheme();
+            let face = |k: Key| if scheme.contains(&k) { a } else { b };
             for (button, bit, key) in [
-                (Button::A, a, ka),
-                (Button::Y, a, ky),
-                (Button::B, b, kb),
-                (Button::X, b, kx),
+                (Button::A, face(ka), ka),
+                (Button::B, face(kb), kb),
+                (Button::X, face(kx), kx),
+                (Button::Y, face(ky), ky),
                 (Button::Back, sel, Key::Select),
                 (Button::Start, start, Key::Start),
                 (Button::DPadUp, dirs[0].0, Key::Up),
@@ -271,6 +313,20 @@ impl Pad {
     }
 }
 
+/// Axes que SDL associe aux gâchettes de cette manette.
+fn trigger_axes(id: u32) -> Vec<u32> {
+    use sys::{SDL_GameControllerAxis::*, SDL_GameControllerBindType::SDL_CONTROLLER_BINDTYPE_AXIS};
+    // SAFETY : un pointeur nul est accepté, et `axis` n'est lu que si le lien est un axe.
+    [SDL_CONTROLLER_AXIS_TRIGGERLEFT, SDL_CONTROLLER_AXIS_TRIGGERRIGHT]
+        .into_iter()
+        .filter_map(|axis| unsafe {
+            let c = sys::SDL_GameControllerFromInstanceID(id as sys::SDL_JoystickID);
+            let bind = sys::SDL_GameControllerGetBindForAxis(c, axis);
+            (bind.bindType == SDL_CONTROLLER_BINDTYPE_AXIS).then(|| bind.value.axis as u32)
+        })
+        .collect()
+}
+
 fn stick(x: i16, y: i16) -> u16 {
     const DEAD: i16 = 16_000;
     let mut r = 0;
@@ -325,7 +381,9 @@ impl Input {
         let auto_model = Model::guess(&joy.name(), &guid, joy.num_axes());
         let model = cfg.get(&format!("image.{guid}")).and_then(Model::from_key).unwrap_or(auto_model);
         let player = self.free_player();
-        let new = Pad { joy, pad, labels, guid, rest, custom, player, model, auto_model, lit: 0 };
+        let triggers = if pad.is_some() { trigger_axes(joy.instance_id()) } else { Vec::new() };
+        let scheme = cfg.get(&format!("ab.{guid}")).and_then(|v| v.parse().ok()).unwrap_or(0);
+        let new = Pad { joy, pad, labels, guid, rest, triggers, custom, scheme, player, model, auto_model, lit: 0 };
         log(format!("Manette connectée : {}", new.details()));
         new.show_player();
         self.pads.push(new);
@@ -406,6 +464,22 @@ impl Input {
         p.model = p.model.next();
         let key = format!("image.{}", p.guid);
         if p.model == p.auto_model { cfg.remove(&key) } else { cfg.set(&key, p.model.key()) }
+    }
+    /// Change les boutons qui font A et B. Repart des choix tout faits après un réglage complet.
+    pub fn next_scheme(&mut self, i: usize, cfg: &mut Config) {
+        let p = &mut self.pads[i];
+        if p.pad.is_none() {
+            return;
+        }
+        p.scheme = if p.custom.take().is_some() {
+            cfg.remove(&format!("boutons.{}", p.guid));
+            cfg.remove(&format!("manette.{}", p.guid));
+            0
+        } else {
+            (p.scheme + 1) % schemes(p.labels, p.model.shows(Key::North)).len()
+        };
+        cfg.set(&format!("ab.{}", p.guid), p.scheme);
+        log(format!("{} : {}", p.name(), p.scheme_text()));
     }
     pub fn customize(&mut self, i: usize, map: Map, cfg: &mut Config) {
         let p = &mut self.pads[i];
@@ -508,6 +582,17 @@ mod tests {
         assert_eq!(parse_map(&text.join(",")), Some(map));
         assert_eq!(parse_map("b1,b2"), None);
         assert_eq!(parse_map("b1,,,,,,,,"), None);
+    }
+    #[test]
+    fn deux_boutons_pour_a_et_deux_pour_b() {
+        for labels in [true, false] {
+            for diamond in [true, false] {
+                for s in schemes(labels, diamond) {
+                    // Sans losange, il ne reste que les boutons de droite et du bas.
+                    assert!(diamond || !labels || s.contains(&Key::East) != s.contains(&Key::South));
+                }
+            }
+        }
     }
     #[test]
     fn directions_opposees_annulees() {
