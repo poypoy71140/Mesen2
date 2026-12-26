@@ -7,7 +7,7 @@ use crate::journal::log;
 use crate::lang::{self, t, yes_no};
 use crate::library::{self, Entry, Found, STATES};
 use crate::menus::Popup;
-use crate::{config, Act, App, Nav};
+use crate::{config, Act, App, Nav, Screen};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
@@ -152,6 +152,25 @@ impl App {
     }
     fn covers_dir(&self) -> PathBuf {
         self.cfg.dir().join("Jaquettes")
+    }
+    /// Patch glissé sur la fenêtre : pour le jeu choisi sur l'accueil.
+    pub(crate) fn add_patch(&mut self, file: &Path) {
+        if self.screen != Screen::Home {
+            return self.say(t("Reviens à l'accueil et choisis le jeu à traduire", "Go back home and pick the game first"));
+        }
+        let Some(g) = self.home.games.get_mut(self.home.game) else { return };
+        let path = g.path.clone();
+        match library::install_patch(&path, file) {
+            Ok(()) => {
+                log(format!("Patch ajouté à {} : {}", path.display(), file.display()));
+                g.saves = library::Saves::read(&path, &self.cfg.saves());
+                self.start(&path, None);
+            }
+            Err(e) => {
+                log(format!("Patch refusé : {e}"));
+                self.say(e);
+            }
+        }
     }
     pub(crate) fn set_cover(&mut self, image: &Path) {
         let dir = self.covers_dir();
@@ -492,6 +511,11 @@ impl App {
         let y = art.bottom() + if lines.len() == 1 { 16.0 } else { 9.0 };
         for (i, l) in lines.iter().enumerate() {
             self.g.center(l, x, y + i as f32 * 15.0, 11.0, DARK);
+        }
+        if game.saves.as_ref().is_some_and(|s| s.patched) {
+            let tag = R::new(art.right() - 58.0, art.y + 4.0, 54.0, 18.0);
+            self.g.round(tag, 4.0, RED);
+            self.g.center("PATCH", tag.cx(), tag.cy() - 4.0, 9.0, WHITE);
         }
         for i in 1..STATES {
             let used = game.saves.as_ref().is_some_and(|s| s.states[i]);

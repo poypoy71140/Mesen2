@@ -414,9 +414,15 @@ impl App {
             if s.nes.region == s.auto_region { "" } else { " (vitesse changée par le joueur)" }
         ));
         self.cfg.set("dernier_jeu", path.display());
-        if let Some(n) = &s.notice {
+        if let Some(p) = &s.patch {
+            log(format!("Patch appliqué : {p}, la vitesse reste celle du jeu d'origine"));
+        }
+        let applied = s.patch.as_ref().map(|p| format!("{} {p}", t("Patch appliqué :", "Patch applied:")));
+        for n in [&s.notice, &s.warning].into_iter().flatten() {
             log(n);
-            self.toast = Some((n.clone(), Instant::now()));
+        }
+        if let Some(n) = s.warning.clone().or(s.notice.clone()).or(applied) {
+            self.toast = Some((n, Instant::now()));
         }
         self.run = Speedrun::new(&s.nes, &s.title, s.id, self.cfg.dir());
         self.panel = panels::find(&s.title, s.id);
@@ -572,6 +578,8 @@ impl App {
                     self.open_folder(&p);
                 } else if covers::is_image(&p) {
                     self.set_cover(&p);
+                } else if library::is_patch(&p) {
+                    self.add_patch(&p);
                 } else {
                     self.start(&p, None);
                 }

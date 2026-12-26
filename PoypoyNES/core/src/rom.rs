@@ -107,19 +107,15 @@ pub fn open(name: &str, data: Vec<u8>) -> Result<Vec<(String, Vec<u8>)>, String>
 }
 
 pub struct Extras<'a> {
-    pub patch: Option<&'a [u8]>,
+    /// Le jeu avant correctif : une traduction garde sa vitesse et sa cartouche.
+    pub original: Option<&'a [u8]>,
     pub save: Option<Vec<u8>>,
     pub disk_bios: Option<&'a [u8]>,
 }
 
 pub fn load(name: &str, data: &[u8], ex: Extras) -> Result<Game, String> {
-    let patched = match ex.patch {
-        Some(p) => Some(patch::apply(data, p).ok_or("le correctif ne correspond pas à ce jeu")?),
-        None => None,
-    };
-    let data = patched.as_deref().unwrap_or(data);
     if data.starts_with(b"NES\x1a") {
-        load_ines(name, data, ex.save)
+        load_ines(name, data, ex)
     } else if data.starts_with(b"FDS\x1a") || data.starts_with(b"\x01*NINTENDO-HVC*") {
         load_disk(data, ex)
     } else {
@@ -168,7 +164,19 @@ fn ram_size(n: u8) -> usize {
     if n == 0 { 0 } else { 64 << n }
 }
 
-fn load_ines(name: &str, data: &[u8], save: Option<Vec<u8>>) -> Result<Game, String> {
+/// Ce que dit un fichier .nes : en-tête, tailles, et fiche de la base de jeux.
+struct Ines<'a> {
+    h: [u8; 16],
+    nes2: bool,
+    h7: u8,
+    body: &'a [u8],
+    prg_len: usize,
+    chr_len: usize,
+    crc: u32,
+    known: Option<db::Entry>,
+}
+
+fn read_ines(data: &[u8]) -> Result<Ines<'_>, String> {
     let h: [u8; 16] = data.get(..16).ok_or("fichier trop court")?.try_into().unwrap();
     let nes2 = h[7] & 0x0C == 8;
     // Vieux fichiers : du texte (« DiskDude! ») traîne dans les octets 7 à 15.
@@ -198,6 +206,18 @@ fn load_ines(name: &str, data: &[u8], save: Option<Vec<u8>>) -> Result<Game, Str
     }
     prg_len = prg_len.min(body.len());
     chr_len = chr_len.min(body.len() - prg_len);
+    Ok(Ines { h, nes2, h7, body, prg_len, chr_len, crc, known })
+}
+
+fn load_ines(name: &str, data: &[u8], ex: Extras) -> Result<Game, String> {
+    let save = ex.save;
+    let Ines { h, nes2, h7, body, prg_len, chr_len, crc, mut known } = read_ines(data)?;
+    // Une traduction n'est pas dans la base, mais le jeu d'origine y est souvent.
+    let original = ex.original.and_then(|d| read_ines(d).ok());
+    let region = original.as_ref().map(|o| region_of(name, &o.h, o.nes2, o.known.as_ref(), &o.body[..o.prg_len]));
+    if let Some(o) = original.filter(|o| known.is_none() && o.h[4..] == h[4..]) {
+        known = o.known;
+    }
     let mut prg = body[..prg_len].to_vec();
     if !prg.len().is_power_of_two() {
         // Une puce incomplète se répète dans l'espace d'adresses.
@@ -266,7 +286,7 @@ fn load_ines(name: &str, data: &[u8], save: Option<Vec<u8>>) -> Result<Game, Str
         conflicts = id != 11 && id != 144;
     }
 
-    let (region, region_source) = region_of(name, &h, nes2, known.as_ref(), &prg);
+    let (region, region_source) = region.unwrap_or_else(|| region_of(name, &h, nes2, known.as_ref(), &prg));
     let mapper = mappers::create(id, sub, save.as_deref())
         .ok_or_else(|| format!("cartouche de type {id} pas encore gérée"))?;
     if h[6] & 4 != 0 && wram < 0x2000 {

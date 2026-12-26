@@ -1,5 +1,50 @@
 //! Correctifs IPS et BPS (traductions, hacks) appliqués au chargement.
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Problem {
+    /// Ni IPS ni BPS, ou fichier coupé.
+    Damaged,
+    /// Prévu pour une autre version du jeu.
+    OtherGame,
+}
+
+/// Applique un correctif à un fichier de jeu et vérifie ce qui peut l'être. Un BPS connaît
+/// l'empreinte du jeu qu'il attend ; un IPS n'en dit rien, on regarde donc seulement si le
+/// résultat ressemble encore à un jeu.
+pub fn apply_to_game(rom: &[u8], patch: &[u8]) -> Result<Vec<u8>, Problem> {
+    let direct = apply(rom, patch);
+    // En-tête écrasé, ou autre empreinte : correctif fait pour un fichier sans en-tête ?
+    let bare = direct.as_ref().is_none_or(|out| !out.starts_with(&rom[..rom.len().min(4)]));
+    if let Some(out) = direct.filter(|out| plausible(rom, out)) {
+        return Ok(out);
+    }
+    if bare && rom.starts_with(b"NES\x1a") || rom.starts_with(b"FDS\x1a") {
+        let (head, body) = rom.split_at(rom.len().min(16));
+        if let Some(out) = apply(body, patch) {
+            let out = [head, &out].concat();
+            if plausible(rom, &out) {
+                return Ok(out);
+            }
+        }
+    }
+    let readable = patch.starts_with(b"PATCH") && ips(&[], &patch[5..]).is_some() || patch.starts_with(b"BPS1");
+    Err(if readable { Problem::OtherGame } else { Problem::Damaged })
+}
+
+fn plausible(rom: &[u8], out: &[u8]) -> bool {
+    const DISK: &[u8] = b"\x01*NINTENDO-HVC*";
+    if rom.starts_with(b"NES\x1a") {
+        // Le programme commence à l'adresse rangée à la fin de sa puce, toujours dans la cartouche.
+        let starts = |d: &[u8]| {
+            let end = 16 + if d[6] & 4 != 0 { 512 } else { 0 } + d[4] as usize * 0x4000;
+            d.get(end.wrapping_sub(3)).is_some_and(|high| *high >= 0x80)
+        };
+        rom.len() > 16 && out.len() > 16 && out.starts_with(b"NES\x1a") && (starts(out) || !starts(rom))
+    } else {
+        out.starts_with(DISK) || out.starts_with(b"FDS\x1a") && out.get(16..).is_some_and(|d| d.starts_with(DISK))
+    }
+}
+
 pub fn apply(rom: &[u8], patch: &[u8]) -> Option<Vec<u8>> {
     if patch.starts_with(b"PATCH") {
         ips(rom, &patch[5..])
@@ -121,6 +166,40 @@ fn bps(rom: &[u8], patch: &[u8]) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    use super::{apply_to_game, Problem};
+
+    /// Cartouche de 16 Ko qui démarre en C000.
+    fn game() -> Vec<u8> {
+        let mut d = b"NES\x1a\x01\0\0\0\0\0\0\0\0\0\0\0".to_vec();
+        d.resize(16 + 0x4000, 0xEA);
+        d[16 + 0x3FFC..16 + 0x3FFE].copy_from_slice(&[0, 0xC0]);
+        d
+    }
+    fn ips(at: u16, bytes: &[u8]) -> Vec<u8> {
+        let mut p = b"PATCH\0".to_vec();
+        p.extend(at.to_be_bytes());
+        p.extend((bytes.len() as u16).to_be_bytes());
+        p.extend(bytes);
+        p.extend(b"EOF");
+        p
+    }
+    #[test]
+    fn correctif_avec_ou_sans_en_tete() {
+        assert_eq!(apply_to_game(&game(), &ips(20, b"FR")).unwrap()[20..22], *b"FR");
+        // Écrit sur l'en-tête : c'était un correctif pour le fichier nu.
+        let out = apply_to_game(&game(), &ips(0, b"FR")).unwrap();
+        assert_eq!((&out[..4], &out[16..18]), (&b"NES\x1a"[..], &b"FR"[..]));
+    }
+    #[test]
+    fn correctif_refuse() {
+        assert_eq!(apply_to_game(&game(), b"PATCH\0\0"), Err(Problem::Damaged));
+        assert_eq!(apply_to_game(&game(), b"bonjour"), Err(Problem::Damaged));
+        // Le jeu ne démarrerait plus, même en décalant.
+        let mut big = game();
+        big.resize(16 + 0x6000, 0);
+        assert_eq!(apply_to_game(&big, &ips(0x4000, &[0; 16])), Err(Problem::OtherGame));
+        assert_eq!(apply_to_game(&game(), &ips(0x3FF0, &[0; 0x20])), Err(Problem::OtherGame));
+    }
     #[test]
     fn ips_simple_et_repetition() {
         let mut p = b"PATCH".to_vec();

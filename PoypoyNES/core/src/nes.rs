@@ -409,7 +409,7 @@ mod tests {
     fn quatre_joueurs() {
         let mut data = vec![0u8; 16 + 0x4000 + 0x2000];
         data[..6].copy_from_slice(b"NES\x1A\x01\x01");
-        let extras = Extras { patch: None, save: None, disk_bios: None };
+        let extras = Extras { original: None, save: None, disk_bios: None };
         let game = rom::load("essai.nes", &data, extras).unwrap_or_else(|e| panic!("{e}"));
         let mut n = Nes::new(game, Region::Ntsc, 48_000.0);
         n.pads = [0x81, 0x42, 0x24, 0x18];

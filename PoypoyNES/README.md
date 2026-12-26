@@ -78,6 +78,17 @@ Couper puis remettre l'option repose la question.
 Sous Windows, l'affichage passe par Direct3D 11, qui ne garde qu'une image en attente. En cas
 de problème d'image, la ligne `rendu=direct3d` dans `poypoynes.ini` revient à Direct3D 9.
 
+## Traductions et hacks (patchs)
+
+Un patch `.ips` ou `.bps` posé à côté du jeu, avec le même nom (`Jeu (USA).nes` et
+`Jeu (USA).ips`), est appliqué au lancement. On peut aussi choisir le jeu sur l'accueil puis
+glisser le patch sur la fenêtre : il est copié sous le bon nom. Le fichier du jeu n'est jamais
+modifié, la vitesse reste celle du jeu d'origine et les sauvegardes sont séparées. Enlever le
+patch du dossier redonne le jeu d'origine.
+
+Le format BPS vérifie qu'il s'agit de la bonne version du jeu. Le format IPS n'en dit rien :
+PoypoyNES refuse seulement ceux qui empêcheraient clairement le jeu de démarrer.
+
 ## Formats
 
 `.nes`, `.fds`, `.zip`, `.7z`, avec correctif `.ips` ou `.bps` du même nom. Les

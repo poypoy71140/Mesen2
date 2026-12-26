@@ -551,6 +551,7 @@ impl App {
         let Some(s) = &self.session else { return };
         let title = cut(&s.title, 34);
         let info = format!("{}, {} {}, circuit {}", hz(s.auto_region), t("d'après :", "from:"), s.region_source, s.mapper);
+        let info = info + if s.patch.is_some() { ", patch" } else { "" };
         let (w, h) = self.veil();
         const STEP: f32 = 34.0;
         let r = R::new(0.0, 0.0, w, h - 58.0).center(620.0, rows.len() as f32 * STEP + 88.0);
