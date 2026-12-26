@@ -420,8 +420,9 @@ impl App {
         self.g.fill(R::new(0.0, 0.0, w, TOP - 14.0), BODY);
         self.g.fill(R::new(0.0, TOP - 14.0, w, 14.0), DARK);
         self.g.fill(R::new(0.0, TOP - 9.0, w, 4.0), RED);
-        self.g.text("POYPOY", 28.0, 24.0, 24.0, RED);
-        self.g.text("NES", 28.0, 54.0, 14.0, DARK);
+        self.g.text(concat!("VERSION ", env!("CARGO_PKG_VERSION")), 28.0, 9.0, 10.0, BAND);
+        self.g.text("POYPOY", 28.0, 27.0, 24.0, RED);
+        self.g.text("NES", 28.0, 56.0, 14.0, DARK);
         const STEP: f32 = 68.0;
         let left = w - 24.0 - MENU.len() as f32 * STEP;
         for (i, (entry, icon)) in MENU.iter().enumerate() {
