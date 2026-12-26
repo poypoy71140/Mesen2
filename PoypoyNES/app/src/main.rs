@@ -684,10 +684,22 @@ impl App {
             return false;
         };
         let ((x, y), (w, h)) = (window.position(), window.size());
-        match tv::tune(fps, x + w as i32 / 2, y + h as i32 / 2) {
+        // Refusé par le joueur une fois : on ne lui repropose pas avant qu'il recoupe l'option.
+        let answer = format!("ecran_cache_{}hz", 2 * fps);
+        let hidden = self.cfg.flag(&answer, true);
+        let trusted = hidden && self.cfg.get(&answer).is_some();
+        match tv::tune(fps, x + w as i32 / 2, y + h as i32 / 2, hidden) {
             tv::Tuning::Fine => {}
             tv::Tuning::Unavailable => log(format!("Écran : pas de {} Hz, fréquence gardée", 2 * fps)),
-            tv::Tuning::Switched(hz) => {
+            tv::Tuning::Unsure(hz) if !trusted => {
+                self.tv_changed = true;
+                self.pacer.set_refresh(hz as f64);
+                std::thread::sleep(Duration::from_millis(1500));
+                self.pause();
+                self.popup = Some(Popup::Screen { hz, answer, until: Instant::now() + Duration::from_secs(15) });
+                return true;
+            }
+            tv::Tuning::Switched(hz) | tv::Tuning::Unsure(hz) => {
                 self.tv_changed = true;
                 self.pacer.set_refresh(hz as f64);
                 // Une télé reste noire un moment : le jeu attend pour ne pas démarrer sans image.
@@ -700,6 +712,19 @@ impl App {
             }
         }
         false
+    }
+    /// Réponse à « Vois-tu l'image ? » ; sans réponse, c'est non.
+    fn screen_answer(&mut self, yes: bool) {
+        let Some(Popup::Screen { hz, answer, .. }) = self.popup.take() else { return };
+        log(format!("Écran à {hz} Hz {}", if yes { "confirmé par le joueur" } else { "refusé ou sans réponse" }));
+        self.cfg.set_flag(&answer, yes);
+        if !yes {
+            self.tv_changed = false;
+            tv::restore();
+            std::thread::sleep(Duration::from_millis(1500));
+            self.say(t("Écran remis comme avant", "Screen back to normal"));
+        }
+        self.resume();
     }
     fn toggle_fullscreen(&mut self) {
         let w = self.g.cv.window_mut();
@@ -720,6 +745,7 @@ impl App {
         self.held = now;
         self.mute &= now;
         match self.popup {
+            Some(Popup::Screen { until, .. }) if Instant::now() >= until => return self.screen_answer(false),
             Some(Popup::Setup { .. }) => return self.setup_step(),
             Some(Popup::Pads { .. }) => return self.pads_step(),
             _ => {}

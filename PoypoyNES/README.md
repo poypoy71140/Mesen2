@@ -71,6 +71,10 @@ jeu européen, s'il le propose, pour un défilement régulier. Un écran sans 10
 120 Hz : plus bas, les commandes sembleraient en retard. La fréquence habituelle revient en
 quittant le jeu. Ce réglage se coupe dans Options, « Écran à 120 ou 100 Hz selon le jeu ».
 
+Une fréquence créée dans le panneau de la carte graphique est essayée même si Windows ne la
+montre pas ; il faut alors confirmer l'image avec A, sinon l'ancienne revient après 15 secondes.
+Couper puis remettre l'option repose la question.
+
 Sous Windows, l'affichage passe par Direct3D 11, qui ne garde qu'une image en attente. En cas
 de problème d'image, la ligne `rendu=direct3d` dans `poypoynes.ini` revient à Direct3D 9.
 

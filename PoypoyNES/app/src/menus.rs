@@ -35,6 +35,8 @@ pub enum Popup {
     },
     /// Rôle de chaque touche : manette, ligne choisie, touches enfoncées à l'image d'avant.
     Keys { pad: usize, at: usize, lit: u32 },
+    /// Fréquence d'écran à confirmer avant `until`, et réglage où noter la réponse.
+    Screen { hz: u32, answer: String, until: Instant },
     /// Première ligne montrée ; `None` suit la fin.
     Journal(Option<usize>),
 }
@@ -210,7 +212,13 @@ impl App {
                 self.cfg.set("volume", self.volume);
             }
             Item::Fullscreen => self.toggle_fullscreen(),
-            Item::Tv => self.cfg.set_flag("ecran_suit_le_jeu", !self.cfg.flag("ecran_suit_le_jeu", true)),
+            Item::Tv => {
+                self.cfg.set_flag("ecran_suit_le_jeu", !self.cfg.flag("ecran_suit_le_jeu", true));
+                // Repose la question pour les fréquences cachées par Windows.
+                for hz in [100, 120] {
+                    self.cfg.remove(&format!("ecran_cache_{hz}hz"));
+                }
+            }
             Item::Multitap => {
                 const KEYS: [&str; 4] = ["auto", "non", "nes", "famicom"];
                 let at = KEYS.iter().position(|k| self.cfg.get("multitap") == Some(k)).unwrap_or(0);
@@ -333,6 +341,11 @@ impl App {
                     Nav::Back => self.popup = None,
                 }
             }
+            Some(Popup::Screen { .. }) => match n {
+                Nav::Ok => self.screen_answer(true),
+                Nav::Back => self.screen_answer(false),
+                _ => {}
+            },
             Some(Popup::Pads { .. }) if n == Nav::Back => self.popup = None,
             Some(Popup::Setup { pad, back, .. }) if n == Nav::Back => {
                 self.popup = back.then_some(Popup::Keys { pad: *pad, at: 0, lit: u32::MAX });
@@ -586,6 +599,17 @@ impl App {
                 self.window(r, "OPTIONS");
                 draw_rows(&mut self.g, &mut self.clicks, &rows, at, R::new(r.x + 24.0, r.y + 58.0, r.w - 48.0, 0.0), 44.0);
                 self.draw_hints(w, h, &choose);
+            }
+            Some(Popup::Screen { hz, until, .. }) => {
+                let r = screen.center(640.0, 260.0);
+                self.window(r, &format!("{} {hz} Hz", t("ÉCRAN À", "SCREEN AT")));
+                let left = until.saturating_duration_since(Instant::now()).as_secs() + 1;
+                self.g.center(t("L'image est nette et complète ?", "Is the picture sharp and complete?"), r.cx(), r.y + 90.0, 15.0, DARK);
+                let back = t("Sans réponse, l'ancien réglage revient dans", "Without an answer, the old setting returns in");
+                self.g.center(&format!("{back} {left} s"), r.cx(), r.y + 126.0, 11.0, BAND);
+                let y = r.bottom() - 70.0;
+                self.button(t("A : Oui, garder", "A: Yes, keep"), R::new(r.cx() - 250.0, y, 240.0, 42.0), true, Act::Nav(Nav::Ok));
+                self.button(t("B : Non", "B: No"), R::new(r.cx() + 10.0, y, 240.0, 42.0), false, Act::Nav(Nav::Back));
             }
             Some(Popup::Pads { .. }) => self.draw_pads(w, h),
             Some(Popup::Setup { .. }) => self.draw_setup(w, h),

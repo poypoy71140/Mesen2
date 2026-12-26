@@ -1,6 +1,6 @@
 [package]
 name = "poypoynes"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2021"
 license = "GPL-3.0-or-later"
 
@@ -26,4 +26,4 @@ rfd = "0.15"
 
 [target.'cfg(windows)'.dependencies.windows-sys]
 version = "0.59"
-features = ["Win32_Foundation", "Win32_Graphics_Gdi"]
+features = ["Win32_Devices_Display", "Win32_Foundation", "Win32_Graphics_Gdi"]
