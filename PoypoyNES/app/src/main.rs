@@ -198,6 +198,10 @@ fn run() -> Result<(), String> {
     lang::set_english(cfg.get("langue") == Some("en"));
     for (k, v) in [
         ("SDL_WINDOWS_DPI_AWARENESS", "permonitorv2"),
+        // Une seule image en attente, contre trois avec Direct3D 9 : autant de retard en moins
+        // aux commandes. Sans Direct3D 11, SDL choisit lui-même.
+        ("SDL_RENDER_DRIVER", cfg.get("rendu").unwrap_or(if cfg!(windows) { "direct3d11" } else { "" })),
+        ("SDL_RENDER_BATCHING", "1"),
         // Manettes Switch, y compris les NES sans fil, lues directement.
         ("SDL_JOYSTICK_HIDAPI", "1"),
         ("SDL_JOYSTICK_HIDAPI_SWITCH", "1"),
@@ -437,7 +441,9 @@ impl App {
         self.playing.store(false, Ordering::Relaxed);
         self.flush();
         if self.session.is_some() {
-            self.report_perf();
+            if self.screen == Screen::Playing {
+                self.report_perf();
+            }
             if self.frame_no > 0 {
                 self.save_slot(0);
             }
@@ -659,6 +665,10 @@ impl App {
     /// Règle l'écran sur la cadence du jeu, et le remet comme avant ensuite.
     /// Vrai si l'on vient d'en changer.
     fn tune_screen(&mut self) -> bool {
+        // Pas à chaque essai d'une vitesse dans le menu du jeu : la télé s'éteindrait à chaque fois.
+        if self.session.is_some() && self.screen != Screen::Playing {
+            return false;
+        }
         let window = self.g.cv.window();
         let on = self.cfg.flag("ecran_suit_le_jeu", true) && window.fullscreen_state() != FullscreenType::Off;
         let game = self.session.as_ref().filter(|_| on);
@@ -676,10 +686,7 @@ impl App {
         let ((x, y), (w, h)) = (window.position(), window.size());
         match tv::tune(fps, x + w as i32 / 2, y + h as i32 / 2) {
             tv::Tuning::Fine => {}
-            tv::Tuning::Unavailable => {
-                let no = t("Cet écran ne propose pas", "This screen does not offer");
-                self.say(format!("{no} {} Hz", 2 * fps));
-            }
+            tv::Tuning::Unavailable => log(format!("Écran : pas de {} Hz, fréquence gardée", 2 * fps)),
             tv::Tuning::Switched(hz) => {
                 self.tv_changed = true;
                 self.pacer.set_refresh(hz as f64);

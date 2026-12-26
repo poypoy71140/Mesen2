@@ -67,9 +67,12 @@ du jeu, de l'en-tête, puis du nom du fichier. Elle fixe à la fois la vitesse
 (60,0988 ou 50,007 images par seconde) et le son. L'écran n'y change rien.
 
 En plein écran, l'écran passe à 120 Hz pour un jeu américain ou japonais et à 100 Hz pour un
-jeu européen (sinon 60 ou 50 Hz), s'il le propose, pour un défilement régulier. La fréquence
-habituelle revient en quittant le jeu. Ce réglage se coupe dans Options, « Écran à 120 ou
-100 Hz selon le jeu ».
+jeu européen, s'il le propose, pour un défilement régulier. Un écran sans 100 Hz reste à
+120 Hz : plus bas, les commandes sembleraient en retard. La fréquence habituelle revient en
+quittant le jeu. Ce réglage se coupe dans Options, « Écran à 120 ou 100 Hz selon le jeu ».
+
+Sous Windows, l'affichage passe par Direct3D 11, qui ne garde qu'une image en attente. En cas
+de problème d'image, la ligne `rendu=direct3d` dans `poypoynes.ini` revient à Direct3D 9.
 
 ## Formats
 

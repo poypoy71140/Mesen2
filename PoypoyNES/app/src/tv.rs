@@ -1,6 +1,7 @@
 //! Passe l'écran à 120 Hz pour les jeux américains et japonais, à 100 Hz pour les jeux
-//! européens (sinon 60 ou 50 Hz), le temps de la partie : chaque image du jeu reste alors
-//! affichée aussi longtemps que les autres.
+//! européens, le temps de la partie : chaque image du jeu reste alors affichée aussi
+//! longtemps que les autres. Un écran sans 100 Hz reste à 120 Hz : à 60 ou 50 Hz, il
+//! montrerait les images plus tard et les commandes sembleraient en retard.
 //!
 //! Le changement est provisoire (`CDS_FULLSCREEN`) : il n'est pas enregistré, et Windows
 //! remet le mode habituel quand l'application se ferme, même après un plantage.
@@ -21,10 +22,11 @@ fn choose(fps: u32, now: u32, offered: &[u32]) -> Tuning {
     if now >= 2 * fps - 1 && multiple(now) {
         return Tuning::Fine;
     }
-    match [2 * fps, fps].into_iter().find(|hz| offered.contains(hz)) {
-        Some(hz) if hz != now => Tuning::Switched(hz),
-        None if now < fps - 1 || !multiple(now) => Tuning::Unavailable,
-        _ => Tuning::Fine,
+    match [2 * fps, 120].into_iter().find(|hz| *hz > now && offered.contains(hz)) {
+        Some(hz) => Tuning::Switched(hz),
+        // Descendre un peu, de 120 à 100 Hz, vaut le coup quand le rythme tombe juste.
+        None if offered.contains(&(2 * fps)) => Tuning::Switched(2 * fps),
+        None => Tuning::Unavailable,
     }
 }
 
@@ -70,6 +72,25 @@ pub fn tune(fps: u32, x: i32, y: i32) -> Tuning {
         log(format!(
             "Écran : {} x {} à {} Hz, fréquences proposées à cette taille : {offered:?}",
             now.dmPelsWidth, now.dmPelsHeight, now.dmDisplayFrequency
+        ));
+        // Pour savoir si 100 Hz existe dans une autre définition, et avec quelle carte.
+        let mut other: Vec<String> = (0..)
+            .map_while(read)
+            .filter(|m| m.dmDisplayFrequency == 100 && !interlaced(m))
+            .map(|m| format!("{} x {}", m.dmPelsWidth, m.dmPelsHeight))
+            .collect();
+        other.dedup();
+        let mut card: DISPLAY_DEVICEW = zeroed();
+        card.cb = size_of::<DISPLAY_DEVICEW>() as u32;
+        let mut n = 0;
+        while EnumDisplayDevicesW(null(), n, &mut card, 0) != 0 && card.DeviceName != info.szDevice {
+            n += 1;
+        }
+        let end = card.DeviceString.iter().position(|c| *c == 0).unwrap_or(0);
+        log(format!(
+            "Carte graphique : {}, tailles proposées à 100 Hz : {}",
+            String::from_utf16_lossy(&card.DeviceString[..end]),
+            if other.is_empty() { "aucune".into() } else { other.join(", ") }
         ));
         loop {
             let hz = match choose(fps, now.dmDisplayFrequency, &offered) {
@@ -123,11 +144,16 @@ mod tests {
         assert_eq!(choose(50, 60, &tv), Tuning::Switched(100));
         assert_eq!(choose(60, 60, &tv), Tuning::Switched(120));
         assert_eq!(choose(60, 100, &tv), Tuning::Switched(120));
-        assert_eq!(choose(50, 60, &[50, 60]), Tuning::Switched(50));
+        // Sa télé : pas de 100 Hz en 4K, on reste à 120 Hz et on n'y descend jamais à 50.
+        let no_100 = [50, 59, 60, 119, 120];
+        assert_eq!(choose(50, 120, &no_100), Tuning::Unavailable);
+        assert_eq!(choose(50, 60, &no_100), Tuning::Switched(120));
+        assert_eq!(choose(60, 50, &no_100), Tuning::Switched(120));
+        assert_eq!(choose(50, 60, &[50, 60]), Tuning::Unavailable);
         for (fps, now) in [(50, 100), (50, 200), (60, 119), (60, 120), (60, 240)] {
             assert_eq!(choose(fps, now, &tv), Tuning::Fine);
         }
-        assert_eq!(choose(60, 60, &[60]), Tuning::Fine);
+        assert_eq!(choose(60, 60, &[60]), Tuning::Unavailable);
         assert_eq!(choose(50, 144, &[60, 144]), Tuning::Unavailable);
         // 0 ou 1 : fréquence par défaut, inconnue.
         assert_eq!(choose(60, 0, &[]), Tuning::Unavailable);
