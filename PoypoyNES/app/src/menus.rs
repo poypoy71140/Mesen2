@@ -3,11 +3,11 @@
 
 use crate::config::Config;
 use crate::gfx::{self, cut, Gfx, BACK, BAND, BODY, BODY_SHADE, DARK, LIT, PANEL, R, RED, SLOT, VEIL, WHITE};
-use crate::input::{Map, Raw, FIRST_OPTIONAL, SETUP};
+use crate::input::{Raw, REQUIRED};
 use crate::journal::{self, log};
 use crate::lang::{t, yes_no};
 use crate::library::{self, SLOTS};
-use crate::pads::Key;
+use crate::pads::{Key, KEYS};
 use crate::video::{Mode, MODES};
 use crate::{hz, is_four, Act, App, Nav, Screen};
 use nes_core::Region;
@@ -23,7 +23,9 @@ pub enum Popup {
     /// Réglage : manette, réponses déjà données, attente du relâchement, message.
     Setup {
         pad: usize,
-        map: Map,
+        /// Touches demandées, et réponses déjà données.
+        keys: Vec<Key>,
+        map: Vec<Option<Raw>>,
         /// Commande dont on attend le relâchement, et depuis quand.
         wait: Option<(Raw, Instant)>,
         /// Commandes qui ne se relâchent jamais : axe mal centré, gâchette au repos.
@@ -31,6 +33,8 @@ pub enum Popup {
         error: bool,
         back: bool,
     },
+    /// Rôle de chaque touche : manette, ligne choisie, touches enfoncées à l'image d'avant.
+    Keys { pad: usize, at: usize, lit: u32 },
     /// Première ligne montrée ; `None` suit la fin.
     Journal(Option<usize>),
 }
@@ -42,9 +46,9 @@ impl Popup {
     pub fn pads() -> Popup {
         Popup::Pads { held: Vec::new(), ready: false }
     }
-    /// `back` : revenir ensuite à l'écran des manettes.
-    pub fn setup(pad: usize, back: bool) -> Popup {
-        Popup::Setup { pad, map: Vec::new(), wait: None, ignored: Vec::new(), error: false, back }
+    /// `back` : revenir ensuite à l'écran des touches.
+    pub fn setup(pad: usize, keys: Vec<Key>, back: bool) -> Popup {
+        Popup::Setup { pad, keys, map: Vec::new(), wait: None, ignored: Vec::new(), error: false, back }
     }
 }
 
@@ -58,6 +62,7 @@ pub enum Item {
     Display,
     Volume,
     Fullscreen,
+    Tv,
     Multitap,
     ShowPads,
     Pads,
@@ -71,9 +76,10 @@ pub enum Item {
     Quit,
 }
 
-const OPTIONS: [Item; 9] = [
+const OPTIONS: [Item; 10] = [
     Item::Volume,
     Item::Fullscreen,
+    Item::Tv,
     Item::Multitap,
     Item::ShowPads,
     Item::Pads,
@@ -116,7 +122,7 @@ impl App {
         v.extend([Item::Stats, Item::Defect, Item::Reset, Item::Home, Item::Quit]);
         v
     }
-    fn slot(&self) -> usize {
+    pub(crate) fn slot(&self) -> usize {
         self.cfg.get("emplacement").and_then(|v| v.parse().ok()).unwrap_or(1).clamp(1, SLOTS)
     }
 
@@ -151,6 +157,9 @@ impl App {
             Item::Volume => ("Volume", choice(format!("{} %", self.volume))),
             Item::Fullscreen => {
                 (t("Plein écran", "Full screen"), yes_no(self.g.cv.window().fullscreen_state() != FullscreenType::Off).into())
+            }
+            Item::Tv => {
+                (t("Écran à 120 ou 100 Hz selon le jeu", "120 or 100 Hz screen to match"), yes_no(self.cfg.flag("ecran_suit_le_jeu", true)).into())
             }
             Item::Multitap => ("Multitap", choice(self.multitap_name())),
             Item::ShowPads => (t("Manettes à l'écran", "Show gamepads"), yes_no(self.cfg.flag("manettes_ecran", false)).into()),
@@ -201,6 +210,7 @@ impl App {
                 self.cfg.set("volume", self.volume);
             }
             Item::Fullscreen => self.toggle_fullscreen(),
+            Item::Tv => self.cfg.set_flag("ecran_suit_le_jeu", !self.cfg.flag("ecran_suit_le_jeu", true)),
             Item::Multitap => {
                 const KEYS: [&str; 4] = ["auto", "non", "nes", "famicom"];
                 let at = KEYS.iter().position(|k| self.cfg.get("multitap") == Some(k)).unwrap_or(0);
@@ -324,7 +334,30 @@ impl App {
                 }
             }
             Some(Popup::Pads { .. }) if n == Nav::Back => self.popup = None,
-            Some(Popup::Setup { back, .. }) if n == Nav::Back => self.popup = back.then(Popup::pads),
+            Some(Popup::Setup { pad, back, .. }) if n == Nav::Back => {
+                self.popup = back.then_some(Popup::Keys { pad: *pad, at: 0, lit: u32::MAX });
+            }
+            Some(Popup::Keys { pad, at, .. }) => {
+                let Some(p) = self.input.pads.get(*pad) else { return self.popup = Some(Popup::pads()) };
+                let (i, keys) = (*pad, p.keys());
+                let rows = keys.len() + 2;
+                match n {
+                    Nav::Up => *at = (*at + rows - 1) % rows,
+                    Nav::Down => *at = (*at + 1) % rows,
+                    Nav::Back => self.popup = Some(Popup::pads()),
+                    Nav::Left | Nav::Right | Nav::Ok if *at < keys.len() => {
+                        let k = keys[*at];
+                        let role = p.role(k).step(if n == Nav::Left { -1 } else { 1 });
+                        self.input.set_role(i, k, role, &mut self.cfg);
+                    }
+                    Nav::Ok if *at == keys.len() => {
+                        self.input.reset_keys(i, &mut self.cfg);
+                        self.say(t("Touches remises comme au début", "Buttons back to default"));
+                    }
+                    Nav::Ok => self.open_setup(i, true),
+                    _ => {}
+                }
+            }
             _ => {}
         }
     }
@@ -332,7 +365,7 @@ impl App {
         match a {
             Act::Row(i) => {
                 match &mut self.popup {
-                    Some(Popup::Display(at) | Popup::Options(at)) => *at = i,
+                    Some(Popup::Display(at) | Popup::Options(at) | Popup::Keys { at, .. }) => *at = i,
                     None => self.pause_sel = i,
                     _ => {}
                 }
@@ -342,12 +375,17 @@ impl App {
             Act::PadModel(i) if i < self.input.pads.len() => self.input.next_model(i, &mut self.cfg),
             Act::PadScheme(i) if i < self.input.pads.len() => self.input.next_scheme(i, &mut self.cfg),
             Act::PadSetup(i) if i < self.input.pads.len() => {
-                self.open_setup(i, true);
+                // Les touches d'une manette inconnue sont d'abord à montrer une par une.
+                if self.input.pads[i].known() {
+                    self.popup = Some(Popup::Keys { pad: i, at: 0, lit: u32::MAX });
+                } else {
+                    self.open_setup(i, true);
+                }
             }
             Act::Multitap => self.act(Item::Multitap, 0),
             Act::Skip => {
                 if let Some(Popup::Setup { map, .. }) = &mut self.popup {
-                    if map.len() >= FIRST_OPTIONAL {
+                    if map.len() >= REQUIRED {
                         map.push(None);
                     }
                 }
@@ -379,7 +417,7 @@ impl App {
         let Some(Popup::Pads { held, ready }) = &mut self.popup else { return };
         let mut now = Vec::new();
         for p in &self.input.pads {
-            let one = SETUP.iter().map(|s| s.1).find(|k| p.lit == k.bit());
+            let one = KEYS.into_iter().find(|k| p.lit == k.bit());
             let since = held.iter().find(|h| h.0 == p.id() && h.1 == one).map_or(Instant::now(), |h| h.2);
             now.push((p.id(), one, since));
         }
@@ -407,14 +445,14 @@ impl App {
 
     pub(crate) fn open_setup(&mut self, i: usize, back: bool) {
         log(format!("Réglage de la manette : {}", self.input.pads[i].name()));
-        self.popup = Some(Popup::setup(i, back));
+        self.popup = Some(Popup::setup(i, self.input.pads[i].keys(), back));
         // Le bouton qui a ouvert l'écran n'est pas une réponse.
         if let Some(Popup::Setup { wait, .. }) = &mut self.popup {
             *wait = self.input.pads[i].any(&[]).map(|r| (r, Instant::now()));
         }
     }
     pub(crate) fn setup_step(&mut self) {
-        let Some(Popup::Setup { pad, map, wait, ignored, error, back }) = &mut self.popup else { return };
+        let Some(Popup::Setup { pad, keys, map, wait, ignored, error, back }) = &mut self.popup else { return };
         let Some(p) = self.input.pads.get(*pad) else {
             self.popup = None;
             return;
@@ -437,20 +475,42 @@ impl App {
                 if !map.contains(&Some(r)) {
                     map.push(Some(r));
                     *error = false;
-                } else if map.len() >= FIRST_OPTIONAL {
+                } else if map.len() >= REQUIRED {
                     map.push(None); // un bouton déjà réglé veut dire « ma manette n'a pas celui-là »
                 } else {
                     *error = true;
                 }
             }
         }
-        if map.len() == SETUP.len() {
-            let (i, map, back) = (*pad, std::mem::take(map), *back);
+        if map.len() == keys.len() {
+            let map = keys.iter().zip(map).filter_map(|(k, r)| Some((*k, (*r)?))).collect();
+            let (i, back) = (*pad, *back);
             self.input.customize(i, map, &mut self.cfg);
             let player = self.input.pads[i].player + 1;
             self.say(format!("{} {player}", t("Manette prête, joueur", "Gamepad ready, player")));
-            self.popup = back.then(Popup::pads);
+            self.popup = back.then_some(Popup::Keys { pad: i, at: 0, lit: u32::MAX });
         }
+    }
+
+    /// Sur l'écran des touches, appuyer sur une touche la montre dans la liste. La croix, le
+    /// stick gauche, A et B y servent à se déplacer. Rend vrai si l'appui est déjà traité.
+    pub(crate) fn keys_step(&mut self) -> bool {
+        let Some(Popup::Keys { pad, at, lit }) = &mut self.popup else { return false };
+        let Some(p) = self.input.pads.get(*pad) else {
+            self.popup = Some(Popup::pads());
+            return true;
+        };
+        let pressed = p.lit & !*lit;
+        *lit = p.lit;
+        const MOVE: [Key; 10] = [
+            Key::Up, Key::Down, Key::Left, Key::Right, Key::East, Key::South, Key::LUp, Key::LDown, Key::LLeft, Key::LRight,
+        ];
+        let row = p.keys().iter().position(|k| pressed & k.bit() != 0 && !MOVE.contains(k));
+        if let Some(row) = row {
+            *at = row;
+        }
+        // Tant qu'une de ces touches est tenue, elle ne commande pas le menu.
+        KEYS.iter().any(|k| p.lit & k.bit() != 0 && !MOVE.contains(k))
     }
 
     // --- Dessin ---
@@ -529,6 +589,7 @@ impl App {
             }
             Some(Popup::Pads { .. }) => self.draw_pads(w, h),
             Some(Popup::Setup { .. }) => self.draw_setup(w, h),
+            Some(Popup::Keys { pad, at, .. }) => self.draw_keys(w, h, pad, at),
             Some(Popup::Journal(top)) => self.draw_journal(w, h, top),
             None => {}
         }
@@ -580,7 +641,7 @@ impl App {
         let hold = t("Garde appuyé 1 s", "Hold for 1 s");
         let hints = [
             ("SELECT", t("Joueur", "Player")),
-            ("START", t("Régler", "Set up")),
+            ("START", t("Touches", "Buttons")),
             ("←", t("Saut et course", "Jump and run")),
             ("→", "Image"),
             ("A", "Multitap"),
@@ -630,7 +691,7 @@ impl App {
         }
         let br = R::new(c.right() - 100.0, c.y + 12.0, 88.0, 28.0);
         self.g.round(br, 6.0, BODY);
-        self.g.center(t("RÉGLER", "SET UP"), br.cx(), br.cy() - 5.0, 10.0, DARK);
+        self.g.center(t("TOUCHES", "BUTTONS"), br.cx(), br.cy() - 5.0, 10.0, DARK);
         self.clicks.push((br, Act::PadSetup(i)));
 
         self.g.text(&name, c.x + 14.0, c.y + 52.0, 10.0, DARK);
@@ -664,11 +725,12 @@ impl App {
     }
 
     fn draw_setup(&mut self, w: f32, h: f32) {
-        let Some(Popup::Setup { pad, map, error, .. }) = &self.popup else { return };
-        let (pad, step, error) = (*pad, map.len().min(SETUP.len() - 1), *error);
+        let Some(Popup::Setup { pad, keys, map, error, .. }) = &self.popup else { return };
+        let (pad, total, error) = (*pad, keys.len(), *error);
+        let step = map.len().min(total - 1);
+        let key = keys[step];
         let Some(p) = self.input.pads.get(pad) else { return };
         let (model, player, name) = (p.model, p.player, cut(&p.name(), 50));
-        let key = SETUP[step].1;
         let r = R::new(0.0, 0.0, w, h).center(600.0, 520.0);
         self.window(r, t("RÉGLER LA MANETTE", "GAMEPAD SETUP"));
         self.g.center(&format!("{} {}  {name}", t("Joueur", "Player"), player + 1), r.cx(), r.y + 54.0, 10.0, BAND);
@@ -678,27 +740,18 @@ impl App {
         self.g.round(art.inflate(10.0), 6.0, BODY_SHADE);
         self.pads.draw(&mut self.g, model, key.bit(), art);
 
-        self.g.center(t("Appuie sur ce bouton :", "Press this button:"), r.cx(), r.y + 342.0, 13.0, DARK);
+        let what = if key as u32 >= Key::LUp as u32 { t("Pousse", "Push") } else { t("Appuie sur", "Press") };
+        self.g.center(&format!("{what} ({}/{total}) :", step + 1), r.cx(), r.y + 342.0, 13.0, DARK);
         let ask = match key {
-            Key::East => "A".to_string(),
-            Key::South => "B".to_string(),
-            Key::Home => t("ACCUEIL (OU L)", "HOME (OR L)").to_string(),
-            k => match k {
-                Key::Up => t("HAUT", "UP"),
-                Key::Down => t("BAS", "DOWN"),
-                Key::Left => t("GAUCHE", "LEFT"),
-                Key::Right => t("DROITE", "RIGHT"),
-                Key::Select => "SELECT",
-                _ => "START",
-            }
-            .to_string(),
+            Key::Home => t("ACCUEIL", "HOME").to_string(),
+            k => model.label(k).to_uppercase(),
         };
-        self.g.center(&ask, r.cx(), r.y + 370.0, 24.0, RED);
-        let skip = step >= FIRST_OPTIONAL;
+        self.g.center(&ask, r.cx(), r.y + 370.0, if ask.len() > 20 { 18.0 } else { 24.0 }, RED);
+        let skip = step >= REQUIRED;
         let info = if error {
             t("Ce bouton est déjà pris", "This button is already used")
         } else if skip {
-            t("Pas de bouton ? Appuie sur A", "No such button? Press A")
+            t("Elle n'y est pas ? Appuie sur la croix", "Not there? Press the D-pad")
         } else {
             ""
         };
@@ -708,6 +761,50 @@ impl App {
         if skip {
             self.button(t("Passer", "Skip"), R::new(r.cx() + 10.0, y, 180.0, 38.0), false, Act::Skip);
         }
+    }
+
+    /// Rôle de chaque touche : la manette à gauche, la liste à droite.
+    fn draw_keys(&mut self, w: f32, h: f32, pad: usize, at: usize) {
+        const STEP: f32 = 34.0;
+        let Some(p) = self.input.pads.get(pad) else { return };
+        let (keys, model, lit, name, player) = (p.keys(), p.model, p.lit, p.name(), p.player + 1);
+        let mut rows: Vec<(String, String)> =
+            keys.iter().map(|k| (model.label(*k).to_string(), format!("‹ {} ›", p.role(*k).name()))).collect();
+        rows.push((t("Remettre comme au début", "Back to default").into(), String::new()));
+        rows.push((t("Montrer les touches une par une", "Show the buttons one by one").into(), String::new()));
+
+        let r = R::new(0.0, 0.0, w, h - 58.0).center(1000.0f32.min(w - 24.0), 628.0);
+        self.window(r, t("RÉGLER LES TOUCHES", "BUTTON SETUP"));
+        self.g.center(&format!("{} {player}  {}", t("Joueur", "Player"), cut(&name, 50)), r.cx(), r.y + 50.0, 10.0, BAND);
+
+        let left = R::new(r.x + 20.0, r.y + 78.0, r.w * 0.42, r.h - 98.0);
+        self.g.round(left, 8.0, WHITE);
+        let art = R::new(left.x + 14.0, left.y + 20.0, left.w - 28.0, left.h * 0.55);
+        // La touche choisie clignote, celles qu'on tient restent allumées.
+        let blink = self.blink.elapsed().as_millis() / 350 % 2 == 0;
+        let chosen = keys.get(at).filter(|_| blink).map_or(0, |k| k.bit());
+        self.pads.draw(&mut self.g, model, lit | chosen, art);
+        let help = t(
+            "Appuie sur L, R, un stick... pour trouver la touche dans la liste. Gauche et droite changent ce qu'elle fait.",
+            "Press L, R, a stick... to find it in the list. Left and right change what it does.",
+        );
+        for (i, l) in gfx::wrap(help, ((left.w - 28.0) / 10.0) as usize, 6).iter().enumerate() {
+            self.g.center(l, left.cx(), left.bottom() - 150.0 + i as f32 * 20.0, 10.0, DARK);
+        }
+
+        let list = R::new(left.right() + 16.0, left.y, r.right() - left.right() - 36.0, left.h);
+        let room = (list.h / STEP) as usize;
+        let first = at.saturating_sub(room / 2).min(rows.len().saturating_sub(room));
+        let shown = &rows[first..rows.len().min(first + room)];
+        let mut clicks = Vec::new();
+        draw_rows(&mut self.g, &mut clicks, shown, at - first, list, STEP);
+        self.clicks.extend(clicks.into_iter().map(|(r, a)| (r, if let Act::Row(i) = a { Act::Row(i + first) } else { a })));
+        let hints = [
+            ("↑↓", t("Touche", "Button"), Nav::Down),
+            ("←→", t("Changer", "Change"), Nav::Right),
+            ("B", t("Retour", "Back"), Nav::Back),
+        ];
+        self.draw_hints(w, h, &hints);
     }
 
     fn draw_journal(&mut self, w: f32, h: f32, top: Option<usize>) {

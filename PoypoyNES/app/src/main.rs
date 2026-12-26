@@ -16,7 +16,9 @@ mod menus;
 mod pacer;
 mod pads;
 mod panels;
+mod roles;
 mod speedrun;
+mod tv;
 mod twins;
 mod video;
 mod zelda_map;
@@ -24,7 +26,7 @@ mod zelda_map;
 use config::Config;
 use gfx::{Gfx, R};
 use home::Home;
-use input::{Input, MENU, PLAYERS};
+use input::{Input, FAST, LOAD, MENU, PLAYERS, REPORT, SAVE};
 use journal::log;
 use lang::t;
 use library::Session;
@@ -132,11 +134,16 @@ struct App {
     pacer: Pacer,
     screen: Screen,
     popup: Option<Popup>,
+    /// Horloge des clignotements.
+    blink: Instant,
     home: Home,
     pause_sel: usize,
     clicks: Vec<(R, Act)>,
 
     session: Option<Session>,
+    /// Cadence du jeu que l'écran doit suivre (60 ou 50) ; et l'a-t-on changé pour ça ?
+    tv_wanted: Option<u32>,
+    tv_changed: bool,
     /// Accessoire prévu pour ce jeu, avant le choix du joueur.
     game_expansion: Expansion,
     panel: Option<Box<dyn Panel>>,
@@ -156,6 +163,8 @@ struct App {
     volume: u32,
     stats: bool,
     fast: bool,
+    /// Avance rapide demandée par une manette.
+    fast_pad: bool,
     fps_count: (u32, Instant, f64),
     playing: Arc<AtomicBool>,
     quit: bool,
@@ -252,10 +261,13 @@ fn run() -> Result<(), String> {
         pacer: Pacer::new(60.0988, refresh),
         screen: Screen::Home,
         popup: None,
+        blink: now,
         home: Home::new(),
         pause_sel: 0,
         clicks: Vec::new(),
         session: None,
+        tv_wanted: None,
+        tv_changed: false,
         game_expansion: Expansion::Standard,
         panel: None,
         panel_on: false,
@@ -271,6 +283,7 @@ fn run() -> Result<(), String> {
         volume,
         stats: cfg.flag("mesures", false),
         fast: false,
+        fast_pad: false,
         fps_count: (0, now, 0.0),
         playing: Arc::new(AtomicBool::new(false)),
         quit: false,
@@ -306,8 +319,13 @@ fn run() -> Result<(), String> {
         }
         let four = app.session.as_ref().is_some_and(|s| is_four(s.nes.expansion));
         // En dehors du jeu, chaque manette compte, quel que soit son numéro.
-        app.buttons = app.input.read(&pump.keyboard_state(), four);
-        app.navigate(app.buttons.iter().fold(0, |a, b| a | b));
+        let (buttons, menu) = app.input.read(&pump.keyboard_state(), four);
+        app.buttons = buttons;
+        if app.tune_screen() {
+            // L'attente du nouvel affichage n'est pas un retard du PC.
+            last = Instant::now();
+        }
+        app.navigate(if app.menus_open() { menu } else { buttons.iter().fold(0, |a, b| a | b) });
 
         let now = Instant::now();
         let dt = (now - last).as_secs_f64();
@@ -328,6 +346,7 @@ fn run() -> Result<(), String> {
         }
     }
     app.leave_game();
+    app.tune_screen();
     journal::close();
     Ok(())
 }
@@ -446,7 +465,8 @@ impl App {
     fn resume(&mut self) {
         self.screen = Screen::Playing;
         self.playing.store(true, Ordering::Relaxed);
-        self.mute = self.held;
+        // Tout ce qui est encore tenu, jusqu'au relâchement.
+        self.mute = u16::MAX;
         self.fps_count = (0, Instant::now(), 0.0);
         self.pacer.set_fps(self.session.as_ref().map_or(60.0, |s| s.nes.region.fps()));
         if let Some(a) = &self.audio {
@@ -461,7 +481,10 @@ impl App {
     }
     fn pause(&mut self) {
         self.screen = Screen::Paused;
-        self.fast = false;
+        (self.fast, self.fast_pad) = (false, false);
+        // Les boutons n'ont pas le même rôle dans les menus : ceux qui sont tenus ne comptent pas.
+        self.held = u16::MAX;
+        self.repeat_at = Instant::now() + Duration::from_millis(400);
         self.playing.store(false, Ordering::Relaxed);
         self.report_perf();
         self.flush();
@@ -633,6 +656,44 @@ impl App {
         }
     }
 
+    /// Règle l'écran sur la cadence du jeu, et le remet comme avant ensuite.
+    /// Vrai si l'on vient d'en changer.
+    fn tune_screen(&mut self) -> bool {
+        let window = self.g.cv.window();
+        let on = self.cfg.flag("ecran_suit_le_jeu", true) && window.fullscreen_state() != FullscreenType::Off;
+        let game = self.session.as_ref().filter(|_| on);
+        let wanted = game.map(|s| if s.nes.region == Region::Ntsc { 60 } else { 50 });
+        if wanted == self.tv_wanted {
+            return false;
+        }
+        self.tv_wanted = wanted;
+        let Some(fps) = wanted else {
+            if std::mem::take(&mut self.tv_changed) {
+                tv::restore();
+            }
+            return false;
+        };
+        let ((x, y), (w, h)) = (window.position(), window.size());
+        match tv::tune(fps, x + w as i32 / 2, y + h as i32 / 2) {
+            tv::Tuning::Fine => {}
+            tv::Tuning::Unavailable => {
+                let no = t("Cet écran ne propose pas", "This screen does not offer");
+                self.say(format!("{no} {} Hz", 2 * fps));
+            }
+            tv::Tuning::Switched(hz) => {
+                self.tv_changed = true;
+                self.pacer.set_refresh(hz as f64);
+                // Une télé reste noire un moment : le jeu attend pour ne pas démarrer sans image.
+                std::thread::sleep(Duration::from_millis(1500));
+                self.say(format!("{} {hz} Hz", t("Écran réglé sur", "Screen set to")));
+                if self.screen == Screen::Playing {
+                    self.resume();
+                }
+                return true;
+            }
+        }
+        false
+    }
     fn toggle_fullscreen(&mut self) {
         let w = self.g.cv.window_mut();
         let on = w.fullscreen_state() == FullscreenType::Off;
@@ -656,6 +717,9 @@ impl App {
             Some(Popup::Pads { .. }) => return self.pads_step(),
             _ => {}
         }
+        if matches!(self.popup, Some(Popup::Keys { .. })) && self.keys_step() {
+            return;
+        }
         if pressed & MENU != 0 {
             self.select_armed = false;
             match self.screen {
@@ -667,6 +731,16 @@ impl App {
             return;
         }
         if self.screen == Screen::Playing {
+            self.fast_pad = now & FAST != 0;
+            if pressed & SAVE != 0 {
+                self.save_slot(self.slot());
+            }
+            if pressed & LOAD != 0 {
+                self.load_slot(self.slot());
+            }
+            if pressed & REPORT != 0 {
+                self.report_defect();
+            }
             return;
         }
         let select = BTN_SELECT as u16;
@@ -729,7 +803,7 @@ impl App {
     /// Note les à-coups : plus de deux battements d'écran entre deux images.
     fn watch(&mut self, dt: f64) {
         let expected = (1.0 / self.pacer.refresh()).max(1.0 / 61.0);
-        if self.fast || dt < expected * 1.9 || Instant::now() < self.perf.quiet_until {
+        if self.fast || self.fast_pad || dt < expected * 1.9 || Instant::now() < self.perf.quiet_until {
             return;
         }
         self.perf.hitches += 1;
@@ -771,7 +845,8 @@ impl App {
     fn play(&mut self, dt: f64, mouse: (i32, i32, bool)) {
         let gun = self.gun(mouse);
         let Some(s) = &mut self.session else { return };
-        let frames = if self.fast { 6 } else { self.pacer.frames(dt) };
+        let fast = self.fast || self.fast_pad;
+        let frames = if fast { 6 } else { self.pacer.frames(dt) };
         // Remplissage de la file du son, lissé car la carte la vide par paquets.
         if let Some(a) = &self.audio {
             let queued = a.size() as f64 / 4.0;
@@ -829,7 +904,7 @@ impl App {
                 self.audio_level = AUDIO_AHEAD;
                 self.perf.dry += 1;
             }
-            if frames > 0 && !(self.fast && queued > AUDIO_AHEAD) {
+            if frames > 0 && !(fast && queued > AUDIO_AHEAD) {
                 let gain = (self.volume as f32 / 100.0).powi(2) * 1.3;
                 sound.iter_mut().for_each(|v| *v = (*v * gain).clamp(-1.0, 1.0));
                 let _ = a.queue_audio(&sound);

@@ -39,7 +39,7 @@ options permettent de couper ; seul le nom du jeu est demandé au site).
 
 L'écran « Manettes » montre jusqu'à quatre manettes et allume les boutons appuyés. Un
 appui court essaie un bouton, un appui d'une seconde agit : Select change le joueur,
-Start règle les boutons un par un, gauche choisit ceux qui sautent (A) et
+Start règle le rôle de chaque touche (L, R, L2, R2, sticks et leurs clics compris), gauche choisit ceux qui sautent (A) et
 courent (B), droite change l'image, A change le multitap, B revient.
 
 Multitap automatique (d'après la base de jeux), NES Four Score ou adaptateur Famicom.
@@ -65,6 +65,11 @@ dernières secondes de son et de boutons, et la partie en cours. Tout reste sur 
 La région vient, dans l'ordre : du choix du joueur, de la base de jeux, du contenu
 du jeu, de l'en-tête, puis du nom du fichier. Elle fixe à la fois la vitesse
 (60,0988 ou 50,007 images par seconde) et le son. L'écran n'y change rien.
+
+En plein écran, l'écran passe à 120 Hz pour un jeu américain ou japonais et à 100 Hz pour un
+jeu européen (sinon 60 ou 50 Hz), s'il le propose, pour un défilement régulier. La fréquence
+habituelle revient en quittant le jeu. Ce réglage se coupe dans Options, « Écran à 120 ou
+100 Hz selon le jeu ».
 
 ## Formats
 

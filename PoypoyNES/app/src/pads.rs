@@ -21,17 +21,33 @@ pub enum Key {
     Home,
     L,
     R,
+    /// Clic des sticks.
     StickL,
     StickR,
+    L2,
+    R2,
+    LUp,
+    LDown,
+    LLeft,
+    LRight,
+    RUp,
+    RDown,
+    RLeft,
+    RRight,
 }
 impl Key {
     pub fn bit(self) -> u32 {
         1 << self as u32
     }
+    /// Nom utilisé dans le fichier de réglages.
+    pub fn from_name(s: &str) -> Option<Key> {
+        KEYS.into_iter().find(|k| format!("{k:?}") == s)
+    }
 }
-const KEYS: [Key; 15] = [
+pub const KEYS: [Key; 25] = [
     Key::Up, Key::Down, Key::Left, Key::Right, Key::East, Key::South, Key::North, Key::West, Key::Select, Key::Start,
-    Key::Home, Key::L, Key::R, Key::StickL, Key::StickR,
+    Key::Home, Key::L, Key::R, Key::L2, Key::R2, Key::StickL, Key::StickR, Key::LUp, Key::LDown, Key::LLeft, Key::LRight,
+    Key::RUp, Key::RDown, Key::RLeft, Key::RRight,
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -212,9 +228,13 @@ impl Model {
         }
     }
 
+    /// A à droite et B en bas, comme chez Nintendo ; sinon comme sur une Xbox.
+    pub fn nintendo(self) -> bool {
+        !matches!(self, Model::Xbox | Model::Ps4 | Model::Ps5)
+    }
     /// Nom écrit sur le bouton.
     pub fn label(self, k: Key) -> &'static str {
-        let nintendo = !matches!(self, Model::Xbox | Model::Ps4 | Model::Ps5);
+        let nintendo = self.nintendo();
         let ps = matches!(self, Model::Ps4 | Model::Ps5);
         match k {
             Key::Up => t("Haut", "Up"),
@@ -232,10 +252,22 @@ impl Model {
             Key::Select => "Select",
             Key::Start => "Start",
             Key::Home => "Home",
+            Key::L if ps => "L1",
+            Key::R if ps => "R1",
             Key::L => "L",
             Key::R => "R",
-            Key::StickL => t("Stick gauche", "Left stick"),
-            Key::StickR => t("Stick droit", "Right stick"),
+            Key::L2 => "L2",
+            Key::R2 => "R2",
+            Key::StickL => t("Clic stick gauche", "Left stick click"),
+            Key::StickR => t("Clic stick droit", "Right stick click"),
+            Key::LUp => t("Stick gauche haut", "Left stick up"),
+            Key::LDown => t("Stick gauche bas", "Left stick down"),
+            Key::LLeft => t("Stick gauche gauche", "Left stick left"),
+            Key::LRight => t("Stick gauche droite", "Left stick right"),
+            Key::RUp => t("Stick droit haut", "Right stick up"),
+            Key::RDown => t("Stick droit bas", "Right stick down"),
+            Key::RLeft => t("Stick droit gauche", "Right stick left"),
+            Key::RRight => t("Stick droit droite", "Right stick right"),
         }
     }
     /// « A + Droite », ou rien.
@@ -271,10 +303,36 @@ impl Images {
         let tex = if r.w < 200.0 { p.small.as_ref().unwrap_or(&p.tex) } else { &p.tex };
         g.image(tex, r);
         let s = r.w / 700.0;
-        for (_, spot) in d.spots.iter().filter(|(k, _)| lit & k.bit() != 0) {
+        for (key, spot) in d.spots {
+            let on = |k: Key| lit & k.bit() != 0;
             match *spot {
-                O(x, y, radius) => g.circle(r.x + x * s, r.y + y * s, radius * s, LIT),
-                B(x, y, w, h) => g.round(R::new(r.x + x * s, r.y + y * s, w * s, h * s), 6.0 * s, LIT),
+                O(x, y, radius) => {
+                    if on(*key) {
+                        g.circle(r.x + x * s, r.y + y * s, radius * s, LIT);
+                    }
+                    // Stick penché : une pastille du côté où il va.
+                    let tilt = match key {
+                        Key::StickL => [Key::LUp, Key::LDown, Key::LLeft, Key::LRight],
+                        Key::StickR => [Key::RUp, Key::RDown, Key::RLeft, Key::RRight],
+                        _ => continue,
+                    };
+                    let side = |a: usize, b: usize| on(tilt[b]) as i32 as f32 - on(tilt[a]) as i32 as f32;
+                    let (dx, dy) = (side(2, 3), side(0, 1));
+                    if dx != 0.0 || dy != 0.0 {
+                        let (x, y) = (x + dx * radius * 0.6, y + dy * radius * 0.6);
+                        g.circle(r.x + x * s, r.y + y * s, radius * 0.5 * s, LIT);
+                    }
+                }
+                B(x, y, w, h) => {
+                    let mut light = |y: f32| g.round(R::new(r.x + x * s, r.y + y * s, w * s, h * s), 6.0 * s, LIT);
+                    if on(*key) {
+                        light(y);
+                    }
+                    // L2 et R2 sont derrière L et R : allumés juste au-dessus.
+                    if (*key == Key::L && on(Key::L2)) || (*key == Key::R && on(Key::R2)) {
+                        light(y - h * 1.3);
+                    }
+                }
             }
         }
         r
@@ -287,6 +345,7 @@ mod tests {
 
     #[test]
     fn images_lisibles() {
+        assert!(KEYS.iter().enumerate().all(|(i, k)| !KEYS[..i].contains(k)));
         for m in MODELS {
             let i = image::load_from_memory(info(m).image).unwrap();
             assert_eq!(i.width(), 700, "{m:?}");

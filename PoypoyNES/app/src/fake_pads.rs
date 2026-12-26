@@ -1,6 +1,8 @@
 //! Fausses manettes, pour essayer l'application sans matériel : `--features essai`.
 //! Le fichier `faux.txt` de la configuration tient une manette par ligne :
 //! `nom;fabricant;produit;connue (0 ou 1);boutons enfoncés (hexadécimal)`.
+//! Bits 0 à 14 : boutons ; 16 à 23 : sticks gauche puis droit (haut, bas, gauche, droite) ;
+//! 24 et 25 : gâchettes.
 //! Il est relu à chaque image ; ajouter ou retirer une ligne branche ou débranche.
 
 use sdl2::sys::*;
@@ -51,8 +53,13 @@ impl Fake {
                 let joy = SDL_JoystickFromInstanceID(*id);
                 if !joy.is_null() {
                     self.touched |= hex(l[4]) != 0;
+                    let on = |bit: u32| (hex(l[4]) >> bit & 1) as i32;
+                    for (axis, minus, plus) in [(1, 16, 17), (0, 18, 19), (3, 20, 21), (2, 22, 23)] {
+                        SDL_JoystickSetVirtualAxis(joy, axis, ((on(plus) - on(minus)) * 30_000) as i16);
+                    }
                     for axis in [4, 5].into_iter().filter(|_| self.touched) {
-                        SDL_JoystickSetVirtualAxis(joy, axis, i16::MIN);
+                        let v = if on(20 + axis as u32) != 0 { i16::MAX } else { i16::MIN };
+                        SDL_JoystickSetVirtualAxis(joy, axis, v);
                     }
                     for b in 0..BUTTONS as i32 {
                         SDL_JoystickSetVirtualButton(joy, b, (hex(l[4]) >> b & 1) as u8);
