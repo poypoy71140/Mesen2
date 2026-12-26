@@ -32,7 +32,6 @@ use lang::t;
 use library::Session;
 use menus::Popup;
 use nes_core::nes::*;
-use nes_core::ppu::{HEIGHT, WIDTH};
 use nes_core::rom::Expansion;
 use nes_core::{palette, Region};
 use pacer::Pacer;
@@ -48,11 +47,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use video::Video;
+use video::{Format, Video};
 
 const RATE: i32 = 48_000;
 /// Son gardé d'avance : assez pour ne jamais craquer, assez peu pour rester réactif.
 const AUDIO_AHEAD: f64 = 2_400.0;
+/// Une valeur sur quatre octets pour chaque oreille.
+const FRAME_BYTES: f64 = 8.0;
 /// Son et boutons gardés pour un défaut signalé.
 const MEMORY_SECONDS: usize = 10;
 
@@ -228,7 +229,7 @@ fn run() -> Result<(), String> {
         let _ = cv.window_mut().set_fullscreen(FullscreenType::Desktop);
     }
     let audio = sdl.audio().ok().and_then(|a| {
-        let want = AudioSpecDesired { freq: Some(RATE), channels: Some(1), samples: Some(512) };
+        let want = AudioSpecDesired { freq: Some(RATE), channels: Some(2), samples: Some(512) };
         match a.open_queue::<f32, _>(None, &want) {
             Ok(q) => {
                 let s = q.spec();
@@ -253,7 +254,7 @@ fn run() -> Result<(), String> {
     let volume = cfg.get("volume").and_then(|v| v.parse().ok()).unwrap_or(80).min(100);
     let g = Gfx::new(cv)?;
     let mut app = App {
-        video: Video::new(&g)?,
+        video: Video::new(&g, Format::NES)?,
         g,
         clipboard: video.clipboard(),
         input: Input::new(sdl.joystick()?, sdl.game_controller()?),
@@ -483,7 +484,7 @@ impl App {
         self.pacer.set_fps(self.session.as_ref().map_or(60.0, |s| s.nes.region.fps()));
         if let Some(a) = &self.audio {
             a.clear();
-            let _ = a.queue_audio(&vec![0.0; AUDIO_AHEAD as usize]);
+            let _ = a.queue_audio(&vec![0.0; 2 * AUDIO_AHEAD as usize]);
             a.resume();
         }
         self.audio_level = AUDIO_AHEAD;
@@ -624,7 +625,7 @@ impl App {
                 self.g.lost();
                 self.images.lost();
                 self.pads.lost();
-                if let Ok(v) = Video::new(&self.g) {
+                if let Ok(v) = Video::new(&self.g, self.video.format) {
                     self.video = v;
                 }
             }
@@ -890,7 +891,7 @@ impl App {
         let frames = if fast { 6 } else { self.pacer.frames(dt) };
         // Remplissage de la file du son, lissé car la carte la vide par paquets.
         if let Some(a) = &self.audio {
-            let queued = a.size() as f64 / 4.0;
+            let queued = a.size() as f64 / FRAME_BYTES;
             self.audio_level += (queued - self.audio_level) * 0.05;
         }
         let trim = ((self.audio_level - AUDIO_AHEAD) / AUDIO_AHEAD * 0.01).clamp(-0.005, 0.005);
@@ -919,6 +920,8 @@ impl App {
                 message = r.frame(&s.nes).or(message);
             }
         }
+        // La NES n'a qu'une voie : la même dans les deux oreilles.
+        let mut sound: Vec<f32> = sound.iter().flat_map(|v| [*v, *v]).collect();
         self.perf.frames += frames;
         if s.nes.cpu.jammed && !self.jam_said {
             self.jam_said = true;
@@ -929,11 +932,11 @@ impl App {
             self.input_memory.pop_front();
         }
         self.sound_memory.extend(&sound);
-        let extra = self.sound_memory.len().saturating_sub(MEMORY_SECONDS * RATE as usize);
+        let extra = self.sound_memory.len().saturating_sub(2 * MEMORY_SECONDS * RATE as usize);
         self.sound_memory.drain(..extra);
 
         if let Some(a) = &self.audio {
-            let queued = a.size() as f64 / 4.0;
+            let queued = a.size() as f64 / FRAME_BYTES;
             if queued > 4.0 * AUDIO_AHEAD {
                 // Le PC s'est figé : on repart sans traîner de retard.
                 a.clear();
@@ -941,7 +944,7 @@ impl App {
             }
             if frames > 0 && queued < AUDIO_AHEAD / 8.0 {
                 // La file est presque vide : un court silence vaut mieux que des craquements répétés.
-                let _ = a.queue_audio(&vec![0.0; (AUDIO_AHEAD - queued) as usize]);
+                let _ = a.queue_audio(&vec![0.0; 2 * (AUDIO_AHEAD - queued) as usize]);
                 self.audio_level = AUDIO_AHEAD;
                 self.perf.dry += 1;
             }
@@ -952,7 +955,10 @@ impl App {
             }
         }
         if frames > 0 {
-            self.video.upload(s.nes.frame(), &self.palette);
+            let pixels = s.nes.frame().iter().map(|p| self.palette[*p as usize] | 0xFF00_0000);
+            if let Err(e) = self.video.upload(&self.g, Format::NES, pixels) {
+                log(format!("Image du jeu perdue : {e}"));
+            }
         }
         if let Some(m) = message {
             self.say(m);
@@ -988,9 +994,9 @@ impl App {
         let ((w, h), (lw, lh)) = (self.g.size(), self.g.cv.window().size());
         // La souris est donnée en points de fenêtre, l'image en pixels.
         let (x, y) = (x as f32 * w / lw.max(1) as f32, y as f32 * h / lh.max(1) as f32);
-        let r = video::Mode::of(&self.cfg).picture(w, h);
+        let r = video::Mode::of(&self.cfg).picture(w, h, Format::NES);
         let pos = r.has(x, y).then(|| {
-            (((x - r.x) / r.w * WIDTH as f32) as u16, ((y - r.y) / r.h * HEIGHT as f32) as u16)
+            (((x - r.x) / r.w * Format::NES.w as f32) as u16, ((y - r.y) / r.h * Format::NES.h as f32) as u16)
         });
         Gun { pos, trigger }
     }

@@ -6,7 +6,6 @@ use crate::pads::{Key, Model};
 use crate::panels;
 use crate::{App, Screen};
 use nes_core::nes::*;
-use nes_core::ppu::{HEIGHT, WIDTH};
 use sdl2::render::Texture;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -25,24 +24,37 @@ impl Mode {
     pub fn of(cfg: &Config) -> Mode {
         MODES.into_iter().find(|m| cfg.get("affichage") == Some(m.key())).unwrap_or(Mode::GameMenu)
     }
-    /// Toute l'image du jeu, sans rien couper : en 4/3, ou en pixels bien carrés.
-    pub fn picture(self, w: f32, h: f32) -> R {
+    /// Toute l'image du jeu, sans rien couper : aux proportions d'une télé, ou en pixels bien carrés.
+    pub fn picture(self, w: f32, h: f32, f: Format) -> R {
         let all = R::new(0.0, 0.0, w, h);
-        let k = (w / WIDTH as f32).min(h / HEIGHT as f32).floor();
+        let k = (w / f.w as f32).min(h / f.h as f32).floor();
         let r = if self == Mode::Pixel && k >= 1.0 {
-            all.center(k * WIDTH as f32, k * HEIGHT as f32)
+            all.center(k * f.w as f32, k * f.h as f32)
         } else {
-            crate::gfx::fit(all, 4.0, 3.0)
+            crate::gfx::fit(all, f.shape, 1.0)
         };
         R::new(r.x.round(), r.y.round(), r.w.round(), r.h.round())
     }
 }
 
-const WIDE: usize = WIDTH * 2;
+/// Taille de l'image en points, et largeur sur hauteur telle qu'une télé la montre.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Format {
+    pub w: usize,
+    pub h: usize,
+    pub shape: f32,
+}
+impl Format {
+    pub const NES: Format = Format { w: 256, h: 240, shape: 4.0 / 3.0 };
+}
+
 /// Côté le plus étroit où un panneau reste lisible, en pixels.
 const MIN_SIDE: f32 = 80.0;
 
 pub struct Video {
+    pub format: Format,
+    /// Dernière image reçue, en 0xFFRRGGBB.
+    pixels: Vec<u32>,
     frame: Texture,
     soft: Texture,
     crt: Vec<u8>,
@@ -58,11 +70,13 @@ fn free(t: Texture) {
 }
 
 impl Video {
-    pub fn new(g: &Gfx) -> Result<Self, String> {
+    pub fn new(g: &Gfx, f: Format) -> Result<Self, String> {
         Ok(Video {
-            frame: g.streaming(WIDTH as u32, HEIGHT as u32, false)?,
-            soft: g.streaming(WIDE as u32, HEIGHT as u32, true)?,
-            crt: vec![0; WIDE * HEIGHT * 4],
+            format: f,
+            pixels: vec![0xFF00_0000; f.w * f.h],
+            frame: g.streaming(f.w as u32, f.h as u32, false)?,
+            soft: g.streaming(f.w as u32 * 2, f.h as u32, true)?,
+            crt: vec![0; f.w * 2 * f.h * 4],
             big: None,
             lines: None,
             panel: None,
@@ -79,29 +93,47 @@ impl Video {
         self.panel_stale = true;
     }
 
-    /// Les deux versions de l'image sont prêtes : changer de filtre agit tout de suite.
-    pub fn upload(&mut self, frame: &[u16; WIDTH * HEIGHT], pal: &[u32; 512]) {
+    /// Reçoit l'image du jeu. Sa taille peut changer en cours de partie sur certaines consoles.
+    pub fn upload(&mut self, g: &Gfx, f: Format, pixels: impl Iterator<Item = u32>) -> Result<(), String> {
+        if (f.w, f.h) != (self.format.w, self.format.h) {
+            let frame = g.streaming(f.w as u32, f.h as u32, false)?;
+            let soft = g.streaming(f.w as u32 * 2, f.h as u32, true)?;
+            free(std::mem::replace(&mut self.frame, frame));
+            free(std::mem::replace(&mut self.soft, soft));
+            self.crt = vec![0; f.w * 2 * f.h * 4];
+            if let Some((_, t)) = self.big.take() {
+                free(t);
+            }
+            if let Some((_, t)) = self.lines.take() {
+                free(t);
+            }
+        }
+        self.format = f;
+        self.pixels.clear();
+        self.pixels.extend(pixels);
         let _ = self.frame.with_lock(None, |buf: &mut [u8], pitch: usize| {
-            for (row, line) in frame.chunks_exact(WIDTH).zip(buf.chunks_mut(pitch)) {
+            for (row, line) in self.pixels.chunks_exact(f.w).zip(buf.chunks_mut(pitch)) {
                 for (p, out) in row.iter().zip(line.chunks_exact_mut(4)) {
-                    out.copy_from_slice(&(pal[*p as usize] | 0xFF00_0000).to_ne_bytes());
+                    out.copy_from_slice(&p.to_ne_bytes());
                 }
             }
         });
+        Ok(())
     }
     /// Imite le câble vidéo d'époque : contours adoucis, couleurs qui bavent un peu.
-    fn upload_crt(&mut self, frame: &[u16; WIDTH * HEIGHT], pal: &[u32; 512]) {
+    fn upload_crt(&mut self) {
+        let w = self.format.w;
         let split = |c: u32| {
             let (r, g, b) = ((c >> 16 & 255) as i32, (c >> 8 & 255) as i32, (c & 255) as i32);
             let y = (77 * r + 150 * g + 29 * b) >> 8;
             [y, r - y, b - y]
         };
-        for (row, out) in frame.chunks_exact(WIDTH).zip(self.crt.chunks_exact_mut(WIDE * 4)) {
-            let mut line = [[0i32; 3]; WIDTH + 6];
+        let mut line = vec![[0i32; 3]; w + 6];
+        for (row, out) in self.pixels.chunks_exact(w).zip(self.crt.chunks_exact_mut(w * 8)) {
             for (i, l) in line.iter_mut().enumerate() {
-                *l = split(pal[row[i.saturating_sub(3).min(WIDTH - 1)] as usize]);
+                *l = split(row[i.saturating_sub(3).min(w - 1)]);
             }
-            for x in 0..WIDTH {
+            for x in 0..w {
                 let at = &line[x..x + 7];
                 let chroma = |k: usize| (at[1][k] + 2 * at[2][k] + 2 * at[3][k] + 2 * at[4][k] + at[5][k]) / 8;
                 let (cr, cb) = (chroma(1), chroma(2));
@@ -117,24 +149,25 @@ impl Video {
                 }
             }
         }
-        let _ = self.soft.update(None, &self.crt, WIDE * 4);
+        let _ = self.soft.update(None, &self.crt, w * 8);
     }
 
     /// Agrandit d'abord d'un facteur entier sans lisser, puis ajuste à la taille finale :
     /// les pixels restent nets et tous de la même largeur.
     fn draw_sharp(&mut self, g: &mut Gfx, dest: R) {
-        let k = (dest.h / HEIGHT as f32).ceil().clamp(1.0, 8.0) as u32;
+        let (fw, fh) = (self.format.w as u32, self.format.h as u32);
+        let k = (dest.h / fh as f32).ceil().clamp(1.0, 8.0) as u32;
         if self.big.as_ref().map(|b| b.0) != Some(k) {
             if let Some((_, t)) = self.big.take() {
                 free(t);
             }
-            self.big = g.canvas(WIDTH as u32 * k, HEIGHT as u32 * k).map(|t| (k, t));
+            self.big = g.canvas(fw * k, fh * k).map(|t| (k, t));
         }
         let old = g.view(1.0, 0.0, 0.0);
         match &self.big {
             Some((_, big)) => {
                 g.target(Some(big));
-                g.image(&self.frame, R::new(0.0, 0.0, (WIDTH as u32 * k) as f32, (HEIGHT as u32 * k) as f32));
+                g.image(&self.frame, R::new(0.0, 0.0, (fw * k) as f32, (fh * k) as f32));
                 g.target(None);
                 g.image(big, dest);
             }
@@ -145,7 +178,7 @@ impl Video {
     fn draw_crt(&mut self, g: &mut Gfx, dest: R) {
         g.image(&self.soft, dest);
         let h = dest.h as u32;
-        if h < HEIGHT as u32 * 2 {
+        if h < self.format.h as u32 * 2 {
             return; // trop petit : les lignes feraient des vagues
         }
         if self.lines.as_ref().map(|l| l.0) != Some(h) {
@@ -154,7 +187,7 @@ impl Video {
             }
             let px: Vec<u8> = (0..h)
                 .flat_map(|y| {
-                    let at = (y as f32 + 0.5) / h as f32 * HEIGHT as f32;
+                    let at = (y as f32 + 0.5) / h as f32 * self.format.h as f32;
                     let dark = 0.5 + 0.5 * (at.fract() * std::f32::consts::TAU).cos();
                     [0, 0, 0, (dark * 75.0) as u8]
                 })
@@ -187,7 +220,7 @@ impl App {
         let (w, h) = self.g.size();
         self.g.view(1.0, 0.0, 0.0);
         let mode = Mode::of(&self.cfg);
-        let game = mode.picture(w, h);
+        let game = mode.picture(w, h, self.video.format);
         let side = game.x;
 
         // Manettes à l'écran : en bas des côtés, ou sur l'image si elle prend toute la largeur.
@@ -205,9 +238,7 @@ impl App {
         }
 
         if mode == Mode::Crt {
-            if let Some(s) = &self.session {
-                self.video.upload_crt(s.nes.frame(), &self.palette);
-            }
+            self.video.upload_crt();
             self.video.draw_crt(&mut self.g, game);
         } else {
             self.video.draw_sharp(&mut self.g, game);
@@ -233,8 +264,8 @@ impl App {
         if self.cfg.flag("speedrun", false) {
             if let Some(r) = &self.run {
                 // Repère de l'image du jeu, aux pixels bien carrés pour garder des lettres droites.
-                let k = game.h / HEIGHT as f32;
-                self.g.view(k, game.right() - WIDTH as f32 * k, game.y);
+                let k = game.h / Format::NES.h as f32;
+                self.g.view(k, game.right() - Format::NES.w as f32 * k, game.y);
                 r.draw(&mut self.g);
             }
         }

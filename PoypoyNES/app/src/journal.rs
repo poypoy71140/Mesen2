@@ -120,13 +120,14 @@ fn write_report(path: &Path, r: &Report, journal: &str) -> Result<(), Box<dyn st
     Ok(())
 }
 
+/// Fichier WAV à deux voies, valeurs gauche puis droite.
 fn wav(sound: &[f32]) -> Vec<u8> {
     let n = sound.len() as u32 * 2;
     let mut o = Vec::with_capacity(44 + n as usize);
     o.extend(b"RIFF");
     o.extend((36 + n).to_le_bytes());
     o.extend(b"WAVEfmt ");
-    for v in [16u32, 1 | 1 << 16, 48_000, 96_000, 2 | 16 << 16] {
+    for v in [16u32, 1 | 2 << 16, 48_000, 192_000, 4 | 16 << 16] {
         o.extend(v.to_le_bytes());
     }
     o.extend(b"data");

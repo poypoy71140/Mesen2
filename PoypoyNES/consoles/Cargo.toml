@@ -1,0 +1,18 @@
+[package]
+name = "consoles"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+# Moteurs du projet jgenesis de James Groth (GPL-3), figés à une version précise.
+[dependencies]
+genesis-config = { git = "https://github.com/jsgroth/jgenesis", rev = "0c8b052428efc1567d902694ca8e70481edf4bf8" }
+genesis-core = { git = "https://github.com/jsgroth/jgenesis", rev = "0c8b052428efc1567d902694ca8e70481edf4bf8" }
+jgenesis-common = { git = "https://github.com/jsgroth/jgenesis", rev = "0c8b052428efc1567d902694ca8e70481edf4bf8" }
+smsgg-config = { git = "https://github.com/jsgroth/jgenesis", rev = "0c8b052428efc1567d902694ca8e70481edf4bf8" }
+smsgg-core = { git = "https://github.com/jsgroth/jgenesis", rev = "0c8b052428efc1567d902694ca8e70481edf4bf8" }
+bincode = "2"
+
+[[bin]]
+name = "console-test"
+path = "src/bin/console_test.rs"
