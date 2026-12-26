@@ -6,6 +6,7 @@
 //! libretro-thumbnails. Les images déjà rangées dans Mesen servent en priorité.
 
 use crate::config;
+use crate::game::Console;
 use crate::gfx::{Gfx, Picture};
 use crate::journal::log;
 use std::collections::{HashMap, HashSet};
@@ -19,12 +20,18 @@ use std::time::Duration;
 
 const KINDS: [&str; 5] = ["png", "jpg", "jpeg", "webp", "bmp"];
 
+/// Dossier des jaquettes d'une console, pour que deux jeux du même nom gardent chacun la leur.
+pub fn folder(own: &Path, console: Console) -> PathBuf {
+    if console == Console::Nes { own.to_path_buf() } else { own.join(console.name()) }
+}
 /// Image du même nom que le jeu : celles du joueur passent avant les téléchargées.
-pub fn find(own: &Path, name: &str, game: &Path) -> Option<PathBuf> {
-    let mesen = config::mesen_dir().map(|d| d.join("Covers"));
+pub fn find(own: &Path, console: Console, name: &str, game: &Path) -> Option<PathBuf> {
+    let own = folder(own, console);
+    // Mesen ne range pas ses jaquettes par console.
+    let mesen = config::mesen_dir().filter(|_| console == Console::Nes).map(|d| d.join("Covers"));
     let folder = game.parent().map(Path::to_path_buf);
     let dirs = [
-        Some(own.to_path_buf()),
+        Some(own.clone()),
         mesen.clone(),
         folder.as_ref().map(|f| f.join("Covers")),
         folder,
@@ -134,6 +141,8 @@ pub struct Wanted {
     pub path: PathBuf,
     /// Empreintes du fichier entier et du contenu sans en-tête.
     pub crc: [u32; 2],
+    pub console: Console,
+    /// Jeu sur disquette, rangé dans la deuxième liste de la NES.
     pub disk: bool,
 }
 
@@ -153,8 +162,9 @@ impl Drop for Downloader {
     }
 }
 
-const LISTS: &str = "https://raw.githubusercontent.com/libretro/libretro-database/master/metadat/no-intro/";
+const LISTS: &str = "https://raw.githubusercontent.com/libretro/libretro-database/master/metadat/";
 const IMAGES: &str = "https://raw.githubusercontent.com/libretro-thumbnails/";
+#[cfg(test)]
 const NES: &str = "Nintendo - Nintendo Entertainment System";
 const FDS: &str = "Nintendo - Family Computer Disk System";
 
@@ -189,20 +199,29 @@ struct Known {
 }
 
 fn run(own: &Path, games: &[Wanted], send: &Sender<Progress>, stopped: &dyn Fn() -> bool) -> Result<(), String> {
-    let auto = own.join("Auto");
-    let missing: Vec<&Wanted> = games.iter().filter(|g| !recently_missing(&auto, &g.name)).collect();
+    let auto = |g: &Wanted| folder(own, g.console).join("Auto");
+    let missing: Vec<&Wanted> = games.iter().filter(|g| !recently_missing(&auto(g), g.console, &g.name)).collect();
     if missing.is_empty() {
         return Ok(());
     }
-    let net = ureq::AgentBuilder::new().timeout(Duration::from_secs(30)).user_agent("PoypoyNES").build();
-    let known = [NES, FDS].iter().map(|s| list(&net, &auto, s)).collect::<Result<Vec<_>, _>>()?.concat_all();
+    let net = ureq::AgentBuilder::new().timeout(Duration::from_secs(30)).user_agent("ConsolesPoypoy").build();
+    // Listes déjà lues, une fois par console.
+    let mut lists: Vec<(Console, Vec<Known>)> = Vec::new();
     log(format!("Jaquettes à chercher : {}", missing.len()));
     let mut found = 0;
     for (i, g) in missing.iter().enumerate() {
         if stopped() {
             return Ok(());
         }
-        let file = download(&net, &auto, g, &known)?;
+        if !lists.iter().any(|l| l.0 == g.console) {
+            let mut known = Vec::new();
+            for system in g.console.lists() {
+                known.extend(list(&net, &own.join("Auto"), system)?);
+            }
+            lists.push((g.console, known));
+        }
+        let known = lists.iter().find(|l| l.0 == g.console).map_or(&[][..], |l| &l.1);
+        let file = download(&net, &auto(g), g, known)?;
         found += file.is_some() as usize;
         if send.send(Progress::Game(i + 1, missing.len(), g.path.clone(), file)).is_err() {
             return Ok(());
@@ -211,18 +230,10 @@ fn run(own: &Path, games: &[Wanted], send: &Sender<Progress>, stopped: &dyn Fn()
     log(format!("Jaquettes trouvées : {found} sur {}", missing.len()));
     Ok(())
 }
-trait ConcatAll<T> {
-    fn concat_all(self) -> Vec<T>;
-}
-impl<T> ConcatAll<T> for Vec<Vec<T>> {
-    fn concat_all(self) -> Vec<T> {
-        self.into_iter().flatten().collect()
-    }
-}
 
 /// Déjà cherchée sans succès depuis moins de deux semaines, ici ou dans Mesen.
-fn recently_missing(auto: &Path, name: &str) -> bool {
-    let mesen = config::mesen_dir().map(|d| d.join("Covers/Auto"));
+fn recently_missing(auto: &Path, console: Console, name: &str) -> bool {
+    let mesen = config::mesen_dir().filter(|_| console == Console::Nes).map(|d| d.join("Covers/Auto"));
     [Some(auto.to_path_buf()), mesen].into_iter().flatten().any(|d| {
         let age = fs::metadata(d.join(format!("{name}.notfound"))).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
         age.is_some_and(|a| a < Duration::from_secs(14 * 86_400))
@@ -252,7 +263,7 @@ fn list(net: &ureq::Agent, auto: &Path, system: &'static str) -> Result<Vec<Know
     let text = match mesen.iter().chain([&ours]).find_map(|p| fs::read(p).ok()) {
         Some(t) => t,
         None => {
-            let data = get(net, &format!("{LISTS}{}.dat", escape(system)))?.ok_or("liste des jeux introuvable")?;
+            let data = get(net, &format!("{LISTS}{}/{}.dat", if system.contains("CD") { "redump" } else { "no-intro" }, escape(system)))?.ok_or("liste des jeux introuvable")?;
             config::write_safely(&ours, &data).map_err(|e| e.to_string())?;
             data
         }
@@ -428,7 +439,7 @@ game (
         let known = parse(NES, LIST);
         assert_eq!(known.len(), 4);
         let first = |name: &str, crc: u32| {
-            let w = Wanted { name: name.into(), path: PathBuf::new(), crc: [crc, 0], disk: false };
+            let w = Wanted { name: name.into(), path: PathBuf::new(), crc: [crc, 0], console: Console::Nes, disk: false };
             candidates(&w, &known).first().map(|k| k.name.clone())
         };
         assert_eq!(first("mon jeu", 0x3337EC46).as_deref(), Some("Super Mario Bros. (World)"));

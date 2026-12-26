@@ -1,12 +1,14 @@
-//! PoypoyNES : la fenêtre, la boucle de jeu et les commandes.
+//! Consoles Poypoy : la fenêtre, la boucle de jeu et les commandes.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod config;
 mod covers;
 #[cfg(feature = "essai")]
 mod fake_pads;
+mod game;
 mod gfx;
 mod home;
+mod shelves;
 mod icons;
 mod input;
 mod journal;
@@ -24,9 +26,10 @@ mod video;
 mod zelda_map;
 
 use config::Config;
+use game::Console;
 use gfx::{Gfx, R};
 use home::Home;
-use input::{Input, FAST, LOAD, MENU, PLAYERS, REPORT, SAVE};
+use input::{Input, FAST, FAVOURITE, LOAD, MENU, PLAYERS, REPORT, SAVE};
 use journal::log;
 use lang::t;
 use library::Session;
@@ -50,6 +53,8 @@ use std::time::{Duration, Instant};
 use video::{Format, Video};
 
 const RATE: i32 = 48_000;
+/// Bits des commandes de l'application, que le jeu ne reçoit pas.
+const COMMANDS: u32 = 0xFF00;
 /// Son gardé d'avance : assez pour ne jamais craquer, assez peu pour rester réactif.
 const AUDIO_AHEAD: f64 = 2_400.0;
 /// Une valeur sur quatre octets pour chaque oreille.
@@ -74,6 +79,7 @@ enum Nav {
     Ok,
     Back,
     Select,
+    Favourite,
 }
 
 /// Ce que fait un clic sur une zone de l'écran.
@@ -83,6 +89,7 @@ enum Act {
     Nav(Nav),
     Menu(usize),
     Card(usize),
+    Shelf(usize),
     Thumb(usize),
     Slot(usize),
     Folder,
@@ -153,13 +160,16 @@ struct App {
     run: Option<Speedrun>,
 
     toast: Option<(String, Instant)>,
-    held: u16,
+    held: u32,
     repeat_at: Instant,
     /// Select n'agit qu'au relâchement : avec Start, il ouvre le menu.
     select_armed: bool,
+    select_since: Instant,
     /// Boutons restés enfoncés depuis un menu : ignorés par le jeu jusqu'au relâchement.
-    mute: u16,
-    buttons: [u16; PLAYERS],
+    mute: u32,
+    buttons: [u32; PLAYERS],
+    /// Ceux que le jeu a reçus à la dernière image.
+    pressed: [u32; PLAYERS],
     flush_at: Instant,
     volume: u32,
     stats: bool,
@@ -175,7 +185,7 @@ struct App {
     last_draw: (f64, f64),
     sound_memory: VecDeque<f32>,
     /// (image du jeu, joueur, boutons)
-    input_memory: VecDeque<(u64, usize, u16)>,
+    input_memory: VecDeque<(u64, usize, u32)>,
     frame_no: u64,
     jam_said: bool,
 }
@@ -185,8 +195,8 @@ fn main() {
         log(format!("Démarrage impossible : {e}"));
         let _ = sdl2::messagebox::show_simple_message_box(
             sdl2::messagebox::MessageBoxFlag::ERROR,
-            "PoypoyNES",
-            &format!("PoypoyNES n'a pas pu démarrer : {e}"),
+            "Consoles Poypoy",
+            &format!("Consoles Poypoy n'a pas pu démarrer : {e}"),
             None,
         );
         std::process::exit(1);
@@ -197,6 +207,10 @@ fn run() -> Result<(), String> {
     let cfg = Config::open();
     journal::open(cfg.dir());
     lang::set_english(cfg.get("langue") == Some("en"));
+    let _ = std::fs::create_dir_all(cfg.dir().join("BIOS"));
+    if let Some(i) = &cfg.imported {
+        log(i);
+    }
     for (k, v) in [
         ("SDL_WINDOWS_DPI_AWARENESS", "permonitorv2"),
         // Une seule image en attente, contre trois avec Direct3D 9 : autant de retard en moins
@@ -216,7 +230,7 @@ fn run() -> Result<(), String> {
     let sdl = sdl2::init()?;
     let video = sdl.video()?;
     let window = video
-        .window("PoypoyNES", 1280, 720)
+        .window("Consoles Poypoy", 1280, 720)
         .position_centered()
         .resizable()
         .allow_highdpi()
@@ -282,8 +296,10 @@ fn run() -> Result<(), String> {
         held: 0,
         repeat_at: now,
         select_armed: false,
+        select_since: now,
         mute: 0,
         buttons: [0; PLAYERS],
+        pressed: [0; PLAYERS],
         flush_at: now,
         volume,
         stats: cfg.flag("mesures", false),
@@ -300,6 +316,10 @@ fn run() -> Result<(), String> {
         jam_said: false,
         cfg,
     };
+    app.home.favourites = shelves::Favourites::open(app.cfg.dir());
+    if let Some(i) = app.cfg.imported.clone() {
+        app.say(i);
+    }
     app.find_folder();
     if let Some(p) = std::env::args_os().nth(1) {
         app.start(Path::new(&p), None);
@@ -322,7 +342,9 @@ fn run() -> Result<(), String> {
                 app.say(format!("{} {} : {}", t("Joueur", "Player"), p.player + 1, p.name()));
             }
         }
-        let four = app.session.as_ref().is_some_and(|s| is_four(s.nes.expansion));
+        let four = app.session.as_ref().is_some_and(|s| s.game.nes().is_some_and(|n| is_four(n.expansion)));
+        let console = app.session.as_ref().map(|s| s.console).or(app.home.console());
+        app.input.set_layout(console.unwrap_or(Console::Nes).layout());
         // En dehors du jeu, chaque manette compte, quel que soit son numéro.
         let (buttons, menu) = app.input.read(&pump.keyboard_state(), four);
         app.buttons = buttons;
@@ -400,19 +422,26 @@ impl App {
                 return self.say(format!("{} : {e}", t("Ce jeu ne démarre pas", "This game does not start")));
             }
         };
-        let b = &s.nes.cart.board;
+        let board = s.game.nes().map(|n| {
+            let b = &n.cart.board;
+            format!(
+                "circuit {}.{}, programme {} Ko, dessins {} Ko, RAM {} Ko{}, ",
+                s.mapper,
+                b.submapper,
+                b.prg_len() / 1024,
+                b.chr_rom_len() / 1024,
+                b.wram_len() / 1024,
+                if b.battery { " avec pile" } else { "" }
+            )
+        });
         log(format!(
-            "Jeu : {name}, empreinte {:08X}, circuit {}.{}, programme {} Ko, dessins {} Ko, RAM {} Ko{}, {} d'après : {}{}",
+            "Jeu : {name}, {}, empreinte {:08X}, {}{} d'après : {}{}",
+            s.console.name(),
             s.id,
-            s.mapper,
-            b.submapper,
-            b.prg_len() / 1024,
-            b.chr_rom_len() / 1024,
-            b.wram_len() / 1024,
-            if b.battery { " avec pile" } else { "" },
+            board.unwrap_or_default(),
             hz(s.auto_region),
             s.region_source,
-            if s.nes.region == s.auto_region { "" } else { " (vitesse changée par le joueur)" }
+            if s.game.region() == s.auto_region { "" } else { " (vitesse changée par le joueur)" }
         ));
         self.cfg.set("dernier_jeu", path.display());
         if let Some(p) = &s.patch {
@@ -425,10 +454,10 @@ impl App {
         if let Some(n) = s.warning.clone().or(s.notice.clone()).or(applied) {
             self.toast = Some((n, Instant::now()));
         }
-        self.run = Speedrun::new(&s.nes, &s.title, s.id, self.cfg.dir());
-        self.panel = panels::find(&s.title, s.id);
+        self.run = s.game.nes().and_then(|n| Speedrun::new(n, &s.title, s.id, self.cfg.dir()));
+        self.panel = s.game.nes().and_then(|_| panels::find(&s.title, s.id));
         self.panel_on = false;
-        self.game_expansion = s.nes.expansion;
+        self.game_expansion = s.game.nes().map_or(Expansion::Standard, |n| n.expansion);
         self.session = Some(s);
         self.apply_multitap();
         self.frame_no = 0;
@@ -437,7 +466,7 @@ impl App {
         self.input_memory.clear();
         self.pause_sel = 0;
         self.popup = None;
-        self.home.show_games();
+        self.home.show_games(path);
         if let Some(n) = slot {
             self.load_slot(n);
         }
@@ -479,9 +508,9 @@ impl App {
         self.screen = Screen::Playing;
         self.playing.store(true, Ordering::Relaxed);
         // Tout ce qui est encore tenu, jusqu'au relâchement.
-        self.mute = u16::MAX;
+        self.mute = u32::MAX;
         self.fps_count = (0, Instant::now(), 0.0);
-        self.pacer.set_fps(self.session.as_ref().map_or(60.0, |s| s.nes.region.fps()));
+        self.pacer.set_fps(self.session.as_ref().map_or(60.0, |s| s.game.fps()));
         if let Some(a) = &self.audio {
             a.clear();
             let _ = a.queue_audio(&vec![0.0; 2 * AUDIO_AHEAD as usize]);
@@ -489,14 +518,14 @@ impl App {
         }
         self.audio_level = AUDIO_AHEAD;
         self.perf = Perf::new();
-        self.perf.lag = self.session.as_ref().map_or(0, |s| s.nes.lag_frames);
+        self.perf.lag = self.session.as_ref().and_then(|s| s.game.lag()).unwrap_or(0);
         self.perf.late = self.pacer.late;
     }
     fn pause(&mut self) {
         self.screen = Screen::Paused;
         (self.fast, self.fast_pad) = (false, false);
         // Les boutons n'ont pas le même rôle dans les menus : ceux qui sont tenus ne comptent pas.
-        self.held = u16::MAX;
+        self.held = u32::MAX;
         self.repeat_at = Instant::now() + Duration::from_millis(400);
         self.playing.store(false, Ordering::Relaxed);
         self.report_perf();
@@ -511,15 +540,16 @@ impl App {
         self.screen = Screen::Home;
     }
 
-    fn frame_rgba(&self) -> Vec<u8> {
-        let Some(s) = &self.session else { return Vec::new() };
-        let px = s.nes.frame().iter().map(|p| self.palette[*p as usize]);
-        px.flat_map(|c| [(c >> 16) as u8, (c >> 8) as u8, c as u8, 255]).collect()
+    /// Image du jeu en RGBA, et sa taille.
+    fn frame_rgba(&self) -> (Vec<u8>, (u32, u32)) {
+        let Some(s) = &self.session else { return (Vec::new(), (0, 0)) };
+        let (px, f) = (s.game.pixels(&self.palette), s.game.format());
+        (px.iter().flat_map(|c| [(c >> 16) as u8, (c >> 8) as u8, *c as u8, 255]).collect(), (f.w as u32, f.h as u32))
     }
     fn save_slot(&mut self, slot: usize) {
-        let image = self.frame_rgba();
+        let (image, size) = self.frame_rgba();
         let Some(s) = &mut self.session else { return };
-        match s.save_slot(slot, &image) {
+        match s.save_slot(slot, &image, size) {
             Ok(p) => {
                 self.images.forget(&p);
                 if slot > 0 {
@@ -536,7 +566,7 @@ impl App {
     fn load_slot(&mut self, slot: usize) -> bool {
         let Some(s) = &mut self.session else { return false };
         let r = s.load_slot(slot);
-        self.pacer.set_fps(s.nes.region.fps());
+        self.pacer.set_fps(s.game.fps());
         if let Some(r) = &mut self.run {
             r.resync();
         }
@@ -559,9 +589,9 @@ impl App {
             "famicom" => Expansion::FamicomFour,
             _ => base,
         };
-        if let Some(s) = &mut self.session {
-            if s.nes.expansion != want {
-                s.nes.expansion = want;
+        if let Some(n) = self.session.as_mut().and_then(|s| s.game.nes_mut()) {
+            if n.expansion != want {
+                n.expansion = want;
             }
             log(format!("Accessoire : {want:?}"));
         }
@@ -576,7 +606,7 @@ impl App {
                 let p = PathBuf::from(filename);
                 if p.is_dir() {
                     self.go_home();
-                    self.open_folder(&p);
+                    self.add_folder(&p);
                 } else if covers::is_image(&p) {
                     self.set_cover(&p);
                 } else if library::is_patch(&p) {
@@ -681,7 +711,7 @@ impl App {
         let window = self.g.cv.window();
         let on = self.cfg.flag("ecran_suit_le_jeu", true) && window.fullscreen_state() != FullscreenType::Off;
         let game = self.session.as_ref().filter(|_| on);
-        let wanted = game.map(|s| if s.nes.region == Region::Ntsc { 60 } else { 50 });
+        let wanted = game.map(|s| if s.game.region() == Region::Ntsc { 60 } else { 50 });
         if wanted == self.tv_wanted {
             return false;
         }
@@ -748,7 +778,7 @@ impl App {
     }
 
     /// Transforme les boutons tenus en impulsions, avec répétition des flèches.
-    fn navigate(&mut self, now: u16) {
+    fn navigate(&mut self, now: u32) {
         let pressed = now & !self.held;
         let released = self.held & !now;
         self.held = now;
@@ -785,12 +815,22 @@ impl App {
             }
             return;
         }
-        let select = BTN_SELECT as u16;
-        self.select_armed |= pressed & select != 0;
+        if pressed & FAVOURITE != 0 {
+            return self.nav(Nav::Favourite);
+        }
+        let select = BTN_SELECT as u32;
+        if pressed & select != 0 {
+            (self.select_armed, self.select_since) = (true, Instant::now());
+        }
+        // Tenu une seconde : le favori, pour les manettes qui n'ont que deux boutons.
+        if self.select_armed && now & select != 0 && self.select_since.elapsed() > Duration::from_secs(1) {
+            self.select_armed = false;
+            return self.nav(Nav::Favourite);
+        }
         if released & select != 0 && std::mem::take(&mut self.select_armed) {
             return self.nav(Nav::Select);
         }
-        let arrows = (BTN_UP | BTN_DOWN | BTN_LEFT | BTN_RIGHT) as u16;
+        let arrows = (BTN_UP | BTN_DOWN | BTN_LEFT | BTN_RIGHT) as u32;
         let clock = Instant::now();
         let mut fire = pressed;
         if pressed & arrows != 0 {
@@ -808,7 +848,7 @@ impl App {
             (BTN_START, Nav::Ok),
             (BTN_B, Nav::Back),
         ] {
-            if fire & bit as u16 != 0 {
+            if fire & bit as u32 != 0 {
                 return self.nav(nav);
             }
         }
@@ -835,7 +875,7 @@ impl App {
             Act::None => {}
             Act::Nav(n) => self.nav(n),
             Act::Close => self.nav(Nav::Back),
-            Act::Menu(_) | Act::Card(_) | Act::Thumb(_) | Act::Slot(_) | Act::Folder => self.home_click(a),
+            Act::Menu(_) | Act::Shelf(_) | Act::Card(_) | Act::Thumb(_) | Act::Slot(_) | Act::Folder => self.home_click(a),
             _ => self.menu_click(a),
         }
     }
@@ -867,9 +907,9 @@ impl App {
         }
         log(format!(
             "Mesures sur {secs:.0} s : {:.2} images/s (console {:.2}), écran {:.2} Hz ({}), calcul {:.2} ms par image, {:.1} au pire, \
-             {} à-coups{}, {} images rattrapées, {} coupures de son, {} ralentissements du jeu lui-même",
+             {} à-coups{}, {} images rattrapées, {} coupures de son{}",
             self.perf.frames as f64 / secs,
-            s.nes.region.fps(),
+            s.game.fps(),
             self.pacer.refresh(),
             if self.pacer.locked().is_some() { "calé" } else { "non calé" },
             self.perf.emu.0 / self.perf.frames as f64 * 1000.0,
@@ -878,10 +918,12 @@ impl App {
             if self.perf.hitches > 0 { format!(" (jusqu'à {:.0} ms)", self.perf.worst * 1000.0) } else { String::new() },
             self.pacer.late.wrapping_sub(self.perf.late),
             self.perf.dry,
-            s.nes.lag_frames.saturating_sub(self.perf.lag),
+            s.game.lag().map_or(String::new(), |l| {
+                format!(", {} ralentissements du jeu lui-même", l.saturating_sub(self.perf.lag))
+            }),
         ));
         let quiet = self.perf.quiet_until;
-        self.perf = Perf { lag: s.nes.lag_frames, late: self.pacer.late, quiet_until: quiet, ..Perf::new() };
+        self.perf = Perf { lag: s.game.lag().unwrap_or(0), late: self.pacer.late, quiet_until: quiet, ..Perf::new() };
     }
 
     fn play(&mut self, dt: f64, mouse: (i32, i32, bool)) {
@@ -895,37 +937,39 @@ impl App {
             self.audio_level += (queued - self.audio_level) * 0.05;
         }
         let trim = ((self.audio_level - AUDIO_AHEAD) / AUDIO_AHEAD * 0.01).clamp(-0.005, 0.005);
-        s.nes.apu.blip.set_speed(self.pacer.speed() * (1.0 + trim));
+        s.game.set_speed(self.pacer.speed() * (1.0 + trim));
 
         let timing = self.cfg.flag("speedrun", false);
         let mut message = None;
         let mut sound = Vec::with_capacity(2048);
         for _ in 0..frames {
             for (i, b) in self.buttons.iter().enumerate() {
-                let b = b & !self.mute & 0xFF;
-                if s.nes.pads[i] as u16 != b {
-                    s.nes.pads[i] = b as u8;
+                let b = b & !self.mute & !COMMANDS;
+                if self.pressed[i] != b {
+                    self.pressed[i] = b;
                     self.input_memory.push_back((self.frame_no, i, b));
                 }
             }
-            s.nes.gun = gun;
+            if let Some(n) = s.game.nes_mut() {
+                n.pads = self.pressed.map(|b| b as u8);
+                n.gun = gun;
+            }
             let begin = Instant::now();
-            s.nes.run_frame();
+            if let Err(e) = s.game.run_frame(&self.pressed, &mut sound) {
+                return self.game_stopped(e);
+            }
             let took = begin.elapsed().as_secs_f64();
             self.perf.emu.0 += took;
             self.perf.emu.1 = self.perf.emu.1.max(took);
-            s.nes.apu.blip.read(&mut sound);
             self.frame_no += 1;
-            if let Some(r) = self.run.as_mut().filter(|_| timing) {
-                message = r.frame(&s.nes).or(message);
+            if let (Some(r), Some(n)) = (self.run.as_mut().filter(|_| timing), s.game.nes()) {
+                message = r.frame(n).or(message);
             }
         }
-        // La NES n'a qu'une voie : la même dans les deux oreilles.
-        let mut sound: Vec<f32> = sound.iter().flat_map(|v| [*v, *v]).collect();
         self.perf.frames += frames;
-        if s.nes.cpu.jammed && !self.jam_said {
+        if let Some(n) = s.game.nes().filter(|n| n.cpu.jammed && !self.jam_said) {
             self.jam_said = true;
-            log(format!("Le processeur du jeu s'est bloqué, adresse {:04X}, image {}", s.nes.cpu.pc, self.frame_no));
+            log(format!("Le processeur du jeu s'est bloqué, adresse {:04X}, image {}", n.cpu.pc, self.frame_no));
         }
         let old = self.frame_no.saturating_sub(MEMORY_SECONDS as u64 * 60);
         while self.input_memory.front().is_some_and(|m| m.0 < old) {
@@ -955,8 +999,8 @@ impl App {
             }
         }
         if frames > 0 {
-            let pixels = s.nes.frame().iter().map(|p| self.palette[*p as usize] | 0xFF00_0000);
-            if let Err(e) = self.video.upload(&self.g, Format::NES, pixels) {
+            let pixels = s.game.pixels(&self.palette);
+            if let Err(e) = self.video.upload(&self.g, s.game.format(), pixels.into_iter()) {
                 log(format!("Image du jeu perdue : {e}"));
             }
         }
@@ -978,13 +1022,21 @@ impl App {
         }
     }
 
+    /// Le moteur a planté : le jeu est quitté sans remplacer la dernière partie gardée.
+    fn game_stopped(&mut self, why: String) {
+        log(format!("PLANTAGE du jeu à l'image {} : {why}", self.frame_no));
+        self.frame_no = 0;
+        self.go_home();
+        self.say(format!("{} : {why}", t("Le jeu s'est arrêté", "The game stopped")));
+    }
+
     /// Les panneaux lisent la mémoire du jeu dix fois par seconde, plus souvent quand ils bougent.
     fn update_panel(&mut self) {
         let (Some(p), Some(s)) = (&mut self.panel, &self.session) else { return };
         let wait = if p.animated() { 33 } else { 100 };
         if self.panel_at.elapsed() >= Duration::from_millis(wait) {
             self.panel_at = Instant::now();
-            self.panel_on = p.update(&s.nes, &self.palette, &mut self.cfg);
+            self.panel_on = s.game.nes().is_some_and(|n| p.update(n, &self.palette, &mut self.cfg));
             self.video.panel_stale = true;
         }
     }
@@ -1003,18 +1055,21 @@ impl App {
 
     /// Range tout ce qui permet de revoir le problème : image, son, boutons et partie.
     fn report_defect(&mut self) {
-        let image = self.frame_rgba();
+        let (image, size) = self.frame_rgba();
         let Some(s) = &mut self.session else {
             log("Défaut signalé par le joueur sur l'accueil.");
             return self.say(t("Noté dans le journal", "Written in the log"));
         };
         log(format!("DÉFAUT signalé par le joueur : {}, image {}", s.title, self.frame_no));
         let mut notes = format!(
-            "{}\nEmpreinte {:08X}, circuit {}, {}\nImage {}, accessoire {:?}\n",
-            s.title, s.id, s.mapper, hz(s.nes.region), self.frame_no, s.nes.expansion
+            "{}\n{}, empreinte {:08X}, {}\nImage {}\n",
+            s.title, s.console.name(), s.id, hz(s.game.region()), self.frame_no
         );
-        let c = &s.nes.cpu;
-        notes += &format!("Processeur : PC {:04X} A {:02X} X {:02X} Y {:02X} SP {:02X} P {:02X}\n", c.pc, c.a, c.x, c.y, c.sp, c.p);
+        if let Some(n) = s.game.nes() {
+            let c = &n.cpu;
+            notes += &format!("Circuit {}, accessoire {:?}\n", s.mapper, n.expansion);
+            notes += &format!("Processeur : PC {:04X} A {:02X} X {:02X} Y {:02X} SP {:02X} P {:02X}\n", c.pc, c.a, c.x, c.y, c.sp, c.p);
+        }
         notes += &format!(
             "Images/s : {:.1}, écran {:.2} Hz, son d'avance {:.0} ms\n",
             self.fps_count.2, self.pacer.refresh(), self.audio_level / RATE as f64 * 1000.0
@@ -1027,7 +1082,7 @@ impl App {
             notes += &format!("image {f} (il y a {}), joueur {} : {}\n", self.frame_no - f, player + 1, input::names(*b));
         }
         let sound = self.sound_memory.iter().copied().collect();
-        let name = journal::report(journal::Report { notes, image, sound, state: s.nes.save_state() });
+        let name = journal::report(journal::Report { notes, image, size, sound, state: s.game.save_state() });
         match name {
             Some(n) => self.say(format!("{} : {n}", t("Défaut enregistré", "Problem saved"))),
             None => self.say(t("Défaut non enregistré", "Problem not saved")),
@@ -1086,13 +1141,13 @@ impl App {
             Some(k) => format!("1/{k}"),
             None => t("libre", "free").to_string(),
         };
-        let lines = [
-            format!("{} {:.1}/{:.2}", t("JEU", "GAME"), self.fps_count.2, s.nes.region.fps()),
+        let mut lines = vec![
+            format!("{} {:.1}/{:.2}", t("JEU", "GAME"), self.fps_count.2, s.game.fps()),
             format!("{} {:.2} Hz {screen}", t("ÉCRAN", "SCREEN"), self.pacer.refresh()),
             format!("{} {:.0} ms", t("SON", "SOUND"), self.audio_level / RATE as f64 * 1000.0),
-            format!("{} {}", t("LENTEURS DU JEU", "GAME LAG"), s.nes.lag_frames),
             format!("{} {}", t("RETARDS DU PC", "PC DELAYS"), self.pacer.late),
         ];
+        lines.extend(s.game.lag().map(|l| format!("{} {l}", t("LENTEURS DU JEU", "GAME LAG"))));
         self.g.ui_view();
         let wide = lines.iter().map(|l| gfx::width(l, 9.0)).fold(0.0, f32::max);
         self.g.fill(R::new(0.0, 0.0, wide + 20.0, 16.0 + lines.len() as f32 * 15.0), 0xD014_161C);

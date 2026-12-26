@@ -44,9 +44,36 @@ pub fn is_archive(name: &str) -> bool {
     n.ends_with(".zip") || n.ends_with(".7z")
 }
 
-/// Vrai si l'archive zip contient au moins un jeu NES (seul le sommaire est lu).
-pub fn zip_has_game(r: impl Read + std::io::Seek) -> bool {
-    zip::ZipArchive::new(r).is_ok_and(|z| z.file_names().any(is_game))
+/// Un fichier dans une archive : son nom, sa taille, son empreinte si l'archive la donne, et son début.
+pub struct Inside {
+    pub name: String,
+    pub size: u64,
+    pub crc: u32,
+    pub head: Vec<u8>,
+}
+/// Sommaire d'une archive, pour les seuls noms voulus. Le début des fichiers n'est lu que dans un
+/// zip : un 7z demanderait de tout décompresser.
+pub fn peek(name: &str, mut r: impl Read + std::io::Seek, keep: &dyn Fn(&str) -> bool, head: usize) -> Vec<Inside> {
+    if name.to_ascii_lowercase().ends_with(".7z") {
+        let Ok(len) = r.seek(std::io::SeekFrom::End(0)) else { return Vec::new() };
+        let Ok(z) = sevenz_rust::SevenZReader::new(r, len, sevenz_rust::Password::empty()) else { return Vec::new() };
+        let files = z.archive().files.iter().filter(|e| !e.is_directory() && keep(e.name()));
+        return files.map(|e| Inside { name: short(e.name()), size: e.size(), crc: e.crc as u32, head: Vec::new() }).collect();
+    }
+    let Ok(mut zip) = zip::ZipArchive::new(r) else { return Vec::new() };
+    let mut out = Vec::new();
+    for i in 0..zip.len() {
+        let Ok(f) = zip.by_index(i) else { continue };
+        if f.is_file() && keep(f.name()) {
+            let mut e = Inside { name: short(f.name()), size: f.size(), crc: f.crc32(), head: Vec::new() };
+            let _ = f.take(head as u64).read_to_end(&mut e.head);
+            out.push(e);
+        }
+    }
+    out
+}
+fn short(name: &str) -> String {
+    name.rsplit(['/', '\\']).next().unwrap_or("").to_string()
 }
 
 /// Cherche dans une archive zip un BIOS de lecteur de disquettes (8 Ko).
@@ -69,16 +96,17 @@ pub fn fingerprint(data: &[u8]) -> u32 {
     crc32fast::hash(data)
 }
 
-/// Extrait les jeux d'un fichier : (nom, contenu). Une archive peut en contenir plusieurs.
-pub fn open(name: &str, data: Vec<u8>) -> Result<Vec<(String, Vec<u8>)>, String> {
+/// Extrait les jeux d'un fichier : (nom, contenu). Une archive peut en contenir plusieurs ;
+/// `keep` dit quels noms y sont des jeux.
+pub fn open(name: &str, data: Vec<u8>, keep: &dyn Fn(&str) -> bool) -> Result<Vec<(String, Vec<u8>)>, String> {
     let lower = name.to_ascii_lowercase();
     if lower.ends_with(".zip") {
         let mut zip = zip::ZipArchive::new(Cursor::new(data)).map_err(|_| "archive zip abîmée")?;
         let mut out = Vec::new();
         for i in 0..zip.len() {
             let Ok(f) = zip.by_index(i) else { continue };
-            if f.is_file() && is_game(f.name()) {
-                let short = f.name().rsplit(['/', '\\']).next().unwrap_or("").to_string();
+            if f.is_file() && keep(f.name()) {
+                let short = short(f.name());
                 let mut d = Vec::new();
                 if f.take(MAX_FILE).read_to_end(&mut d).is_ok() {
                     out.push((short, d));
@@ -93,9 +121,12 @@ pub fn open(name: &str, data: Vec<u8>) -> Result<Vec<(String, Vec<u8>)>, String>
         let mut out = Vec::new();
         z.for_each_entries(|e, r| {
             let mut d = Vec::new();
-            r.take(MAX_FILE).read_to_end(&mut d)?;
-            if !e.is_directory() && is_game(e.name()) {
-                out.push((e.name().rsplit(['/', '\\']).next().unwrap_or("").to_string(), d));
+            if !e.is_directory() && keep(e.name()) {
+                r.take(MAX_FILE).read_to_end(&mut d)?;
+                out.push((short(e.name()), d));
+            } else {
+                // Les fichiers se suivent : il faut passer celui-ci pour lire le suivant.
+                std::io::copy(r, &mut std::io::sink())?;
             }
             Ok(true)
         })

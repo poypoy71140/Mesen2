@@ -31,9 +31,9 @@ pub fn open(dir: &Path) {
     if let Ok(mut j) = JOURNAL.lock() {
         *j = Some(Journal { dir, file, lines: Vec::new() });
     }
-    log(format!("PoypoyNES {}, le {}", env!("CARGO_PKG_VERSION"), chrono::Local::now().format("%d/%m/%Y")));
+    log(format!("Consoles Poypoy {}, le {}", env!("CARGO_PKG_VERSION"), chrono::Local::now().format("%d/%m/%Y")));
     if !clean {
-        log("La fois d'avant, PoypoyNES ne s'est pas fermé normalement : voir journal-precedent.txt.");
+        log("La fois d'avant, Consoles Poypoy ne s'est pas fermé normalement : voir journal-precedent.txt.");
     }
     std::panic::set_hook(Box::new(|info| {
         let place = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
@@ -81,9 +81,10 @@ pub fn previous() -> Option<String> {
 /// Tout ce qu'il faut pour revoir un défaut signalé par le joueur.
 pub struct Report {
     pub notes: String,
-    /// Image du jeu, 256 × 240, en RGBA.
+    /// Image du jeu en RGBA, et sa taille.
     pub image: Vec<u8>,
-    /// Dernières secondes de son, 48 kHz mono.
+    pub size: (u32, u32),
+    /// Dernières secondes de son, 48 kHz, gauche puis droite.
     pub sound: Vec<f32>,
     pub state: Vec<u8>,
 }
@@ -103,7 +104,7 @@ pub fn report(r: Report) -> Option<String> {
 
 fn write_report(path: &Path, r: &Report, journal: &str) -> Result<(), Box<dyn std::error::Error>> {
     let mut png = std::io::Cursor::new(Vec::new());
-    image::write_buffer_with_format(&mut png, &r.image, 256, 240, image::ColorType::Rgba8, image::ImageFormat::Png)?;
+    image::write_buffer_with_format(&mut png, &r.image, r.size.0, r.size.1, image::ColorType::Rgba8, image::ImageFormat::Png)?;
     let mut z = zip::ZipWriter::new(File::create(path)?);
     let files: [(&str, Vec<u8>); 5] = [
         ("details.txt", r.notes.replace('\n', "\r\n").into_bytes()),

@@ -15,6 +15,8 @@ pub struct Screen {
     /// Largeur d'un point divisée par sa hauteur, sur une télé de l'époque.
     pub ratio: f32,
     pub fps: f64,
+    /// Durée de cette image-là, en secondes : une Game Boy qui rallume son écran en fait de plus courtes.
+    pub lasted: f64,
     raw: Vec<u32>,
     colors: Colors,
 }
@@ -30,6 +32,7 @@ impl Renderer for Screen {
         self.size = (size.width as usize, size.height as usize);
         self.ratio = options.pixel_aspect_ratio.map_or(1.0, f64::from) as f32;
         self.fps = timing.average_fps;
+        self.lasted = timing.duration().as_secs_f64();
         self.colors.tune(options.color_correction);
         let new = buffer[..self.size.0 * self.size.1].iter().map(|c| self.colors.of(*c));
         self.pixels.clear();

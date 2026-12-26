@@ -201,7 +201,7 @@ impl Video {
 }
 
 /// Boutons de la console, à leur place sur une image de manette.
-fn lit(b: u16) -> u32 {
+fn lit(b: u32) -> u32 {
     let all = [
         (BTN_UP, Key::Up),
         (BTN_DOWN, Key::Down),
@@ -212,7 +212,7 @@ fn lit(b: u16) -> u32 {
         (BTN_SELECT, Key::Select),
         (BTN_START, Key::Start),
     ];
-    all.iter().filter(|k| b & k.0 as u16 != 0).map(|k| k.1.bit()).sum()
+    all.iter().filter(|k| b & k.0 as u32 != 0).map(|k| k.1.bit()).sum()
 }
 
 impl App {
@@ -327,12 +327,12 @@ impl App {
 }
 
 /// Cadre en forme de manette : la croix et les boutons s'allument quand le joueur appuie.
-fn draw_frame(g: &mut Gfx, w: f32, h: f32, game: R, b: u16) {
+fn draw_frame(g: &mut Gfx, w: f32, h: f32, game: R, b: u32) {
     const GROOVE: u32 = 0xFF1B_1B1E;
     const LIGHT: u32 = 0xFF3A_3A40;
     const RED: u32 = 0xFF9C_1218;
     const BACK: u32 = 0xFF26_262A;
-    let on = |bit: u8, yes: u32, no: u32| if b & bit as u16 != 0 { yes } else { no };
+    let on = |bit: u8, yes: u32, no: u32| if b & bit as u32 != 0 { yes } else { no };
     g.fill(R::new(0.0, 0.0, w, h), BACK);
     let unit = h / 100.0;
     for i in 0..6 {
@@ -351,7 +351,7 @@ fn draw_frame(g: &mut Gfx, w: f32, h: f32, game: R, b: u16) {
     g.round(R::new(x - size / 2.0, y - third / 2.0, size, third), 4.0, LIGHT);
     g.round(R::new(x - third / 2.0, y - size / 2.0, third, size), 4.0, LIGHT);
     for (bit, dx, dy) in [(BTN_UP, 0.0, -1.0), (BTN_DOWN, 0.0, 1.0), (BTN_LEFT, -1.0, 0.0), (BTN_RIGHT, 1.0, 0.0)] {
-        if b & bit as u16 != 0 {
+        if b & bit as u32 != 0 {
             g.round(R::new(x + (dx - 0.5) * third, y + (dy - 0.5) * third, third, third), 4.0, 0xFF6A_6A74);
         }
     }

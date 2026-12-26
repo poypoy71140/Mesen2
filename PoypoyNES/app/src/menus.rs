@@ -2,6 +2,7 @@
 //! et menu de pause.
 
 use crate::config::Config;
+use crate::game::Console;
 use crate::gfx::{self, cut, Gfx, BACK, BAND, BODY, BODY_SHADE, DARK, LIT, PANEL, R, RED, SLOT, VEIL, WHITE};
 use crate::input::{Raw, REQUIRED};
 use crate::journal::{self, log};
@@ -39,6 +40,8 @@ pub enum Popup {
     Screen { hz: u32, answer: String, until: Instant },
     /// Première ligne montrée ; `None` suit la fin.
     Journal(Option<usize>),
+    /// Dossiers de jeux : ligne choisie.
+    Folders(usize),
 }
 
 impl Popup {
@@ -113,11 +116,19 @@ impl App {
     // --- Lignes communes au menu de pause et aux options ---
 
     fn pause_items(&self) -> Vec<Item> {
-        let mut v = vec![Item::Resume, Item::Save, Item::Load, Item::Region];
-        if self.session.as_ref().is_some_and(|s| s.nes.cart.mapper.disk_sides() > 0) {
+        let console = self.session.as_ref().map(|s| s.console);
+        let mut v = vec![Item::Resume, Item::Save, Item::Load];
+        if console.is_some_and(Console::two_speeds) {
+            v.push(Item::Region);
+        }
+        if self.session.as_ref().and_then(|s| s.game.nes()).is_some_and(|n| n.cart.mapper.disk_sides() > 0) {
             v.push(Item::Disk);
         }
-        v.extend([Item::Display, Item::Volume, Item::Multitap, Item::ShowPads, Item::Pads]);
+        v.extend([Item::Display, Item::Volume]);
+        if console == Some(Console::Nes) {
+            v.push(Item::Multitap);
+        }
+        v.extend([Item::ShowPads, Item::Pads]);
         if self.run.is_some() {
             v.push(Item::Speedrun);
         }
@@ -149,7 +160,7 @@ impl App {
                 (t("Vitesse", "Speed"), choice(v))
             }
             Item::Disk => {
-                let side = s.and_then(|s| s.nes.cart.mapper.disk_side());
+                let side = s.and_then(|s| s.game.nes()).and_then(|n| n.cart.mapper.disk_side());
                 let v = side.map_or(t("éjectée", "ejected").into(), |n| {
                     format!("{}, face {}", n / 2 + 1, if n % 2 == 0 { 'A' } else { 'B' })
                 });
@@ -173,7 +184,7 @@ impl App {
             Item::Defect => (t("Signaler un défaut", "Report a problem"), "F8".into()),
             Item::Reset => (t("Redémarrer le jeu", "Reset the game"), String::new()),
             Item::Home => (t("Accueil", "Home screen"), String::new()),
-            Item::Quit => (t("Quitter PoypoyNES", "Quit PoypoyNES"), String::new()),
+            Item::Quit => (t("Quitter Consoles Poypoy", "Quit Consoles Poypoy"), String::new()),
         };
         (label.to_string(), value)
     }
@@ -195,8 +206,8 @@ impl App {
             Item::Save | Item::Load if dir != 0 => self.cfg.set("emplacement", step(self.slot() - 1, SLOTS) + 1),
             Item::Region => self.change_region(dir),
             Item::Disk => {
-                let Some(s) = &mut self.session else { return };
-                let m = &mut s.nes.cart.mapper;
+                let Some(nes) = self.session.as_mut().and_then(|s| s.game.nes_mut()) else { return };
+                let m = &mut nes.cart.mapper;
                 let n = m.disk_sides();
                 let next = step(m.disk_side().unwrap_or(n), n + 1);
                 m.set_disk_side((next < n).then_some(next));
@@ -247,8 +258,9 @@ impl App {
             Item::Journal => self.popup = Some(Popup::Journal(None)),
             Item::Defect => self.report_defect(),
             Item::Reset => {
-                if let Some(s) = &mut self.session {
-                    s.nes.reset();
+                self.flush();
+                if let Some(Err(e)) = self.session.as_mut().map(|s| s.restart(&self.cfg)) {
+                    return self.game_stopped(e);
                 }
                 if let Some(r) = &mut self.run {
                     r.reset();
@@ -283,8 +295,12 @@ impl App {
                 Region::Pal
             }
         };
-        s.nes.set_region(r);
         log(format!("Vitesse : {}", hz(r)));
+        match s.game.nes_mut() {
+            Some(n) => n.set_region(r),
+            // Ces consoles lisent leur vitesse à l'allumage.
+            None => self.say(t("Choisis « Redémarrer le jeu » pour appliquer", "Pick \"Reset the game\" to apply")),
+        }
     }
 
     // --- Commandes ---
@@ -299,7 +315,7 @@ impl App {
             Nav::Right => self.act(items[at], 1),
             Nav::Ok => self.act(items[at], 0),
             Nav::Back => self.resume(),
-            Nav::Select => {}
+            Nav::Select | Nav::Favourite => {}
         }
     }
     pub(crate) fn popup_nav(&mut self, n: Nav) {
@@ -324,7 +340,7 @@ impl App {
                     Nav::Right => self.act(item, 1),
                     Nav::Ok => self.act(item, 0),
                     Nav::Back => self.popup = None,
-                    Nav::Select => {}
+                    Nav::Select | Nav::Favourite => {}
                 }
             }
             Some(Popup::Journal(top)) => {
@@ -339,6 +355,23 @@ impl App {
                     Nav::Ok => self.menu_click(Act::CopyLog),
                     Nav::Select => self.menu_click(Act::CopyPrevious),
                     Nav::Back => self.popup = None,
+                    Nav::Favourite => {}
+                }
+            }
+            Some(Popup::Folders(at)) => {
+                let rows = self.home.folders.len() + 2;
+                let now = (*at).min(rows - 1);
+                match n {
+                    Nav::Up => *at = (now + rows - 1) % rows,
+                    Nav::Down => *at = (now + 1) % rows,
+                    Nav::Ok if now < rows - 2 => self.remove_folder(now),
+                    Nav::Ok if now == rows - 2 => self.ask_folder(),
+                    Nav::Ok => {
+                        self.popup = None;
+                        self.read_folders();
+                    }
+                    Nav::Back => self.popup = None,
+                    _ => {}
                 }
             }
             Some(Popup::Screen { .. }) => match n {
@@ -360,7 +393,7 @@ impl App {
                     Nav::Back => self.popup = Some(Popup::pads()),
                     Nav::Left | Nav::Right | Nav::Ok if *at < keys.len() => {
                         let k = keys[*at];
-                        let role = p.role(k).step(if n == Nav::Left { -1 } else { 1 });
+                        let role = p.role(k).step(if n == Nav::Left { -1 } else { 1 }, p.layout());
                         self.input.set_role(i, k, role, &mut self.cfg);
                     }
                     Nav::Ok if *at == keys.len() => {
@@ -378,7 +411,7 @@ impl App {
         match a {
             Act::Row(i) => {
                 match &mut self.popup {
-                    Some(Popup::Display(at) | Popup::Options(at) | Popup::Keys { at, .. }) => *at = i,
+                    Some(Popup::Display(at) | Popup::Options(at) | Popup::Folders(at) | Popup::Keys { at, .. }) => *at = i,
                     None => self.pause_sel = i,
                     _ => {}
                 }
@@ -386,7 +419,13 @@ impl App {
             }
             Act::PadPlayer(i) if i < self.input.pads.len() => self.input.next_player(i),
             Act::PadModel(i) if i < self.input.pads.len() => self.input.next_model(i, &mut self.cfg),
-            Act::PadScheme(i) if i < self.input.pads.len() => self.input.next_scheme(i, &mut self.cfg),
+            Act::PadScheme(i) if i < self.input.pads.len() => {
+                if self.input.pads[i].layout().has_schemes() {
+                    self.input.next_scheme(i, &mut self.cfg);
+                } else {
+                    self.menu_click(Act::PadSetup(i));
+                }
+            }
             Act::PadSetup(i) if i < self.input.pads.len() => {
                 // Les touches d'une manette inconnue sont d'abord à montrer une par une.
                 if self.input.pads[i].known() {
@@ -448,7 +487,7 @@ impl App {
         match key {
             Some(Key::Select) => self.input.next_player(i),
             Some(Key::Right) => self.input.next_model(i, &mut self.cfg),
-            Some(Key::Left) => self.input.next_scheme(i, &mut self.cfg),
+            Some(Key::Left) => self.menu_click(Act::PadScheme(i)),
             Some(Key::East) => self.act(Item::Multitap, 0),
             Some(Key::Start) => self.menu_click(Act::PadSetup(i)),
             Some(Key::South | Key::Home) => self.popup = None,
@@ -550,7 +589,12 @@ impl App {
         let rows: Vec<_> = self.pause_items().iter().map(|i| self.row(*i)).collect();
         let Some(s) = &self.session else { return };
         let title = cut(&s.title, 34);
-        let info = format!("{}, {} {}, circuit {}", hz(s.auto_region), t("d'après :", "from:"), s.region_source, s.mapper);
+        let from = format!("{} {}", t("d'après :", "from:"), s.region_source);
+        let info = match s.console {
+            Console::Nes => format!("{}, {from}, circuit {}", hz(s.auto_region), s.mapper),
+            c if c.two_speeds() => format!("{}, {}, {from}", c.name(), hz(s.game.region())),
+            c => c.name().to_string(),
+        };
         let info = info + if s.patch.is_some() { ", patch" } else { "" };
         let (w, h) = self.veil();
         const STEP: f32 = 34.0;
@@ -611,6 +655,17 @@ impl App {
                 let y = r.bottom() - 70.0;
                 self.button(t("A : Oui, garder", "A: Yes, keep"), R::new(r.cx() - 250.0, y, 240.0, 42.0), true, Act::Nav(Nav::Ok));
                 self.button(t("B : Non", "B: No"), R::new(r.cx() + 10.0, y, 240.0, 42.0), false, Act::Nav(Nav::Back));
+            }
+            Some(Popup::Folders(at)) => {
+                let folders = self.home.folders.iter().map(|d| (tail(&d.to_string_lossy(), 46), t("Retirer", "Remove").to_string()));
+                let mut rows: Vec<_> = folders.collect();
+                rows.push((t("Ajouter un dossier", "Add a folder").into(), String::new()));
+                rows.push((t("Relire les dossiers", "Read the folders again").into(), String::new()));
+                let r = screen.center(860.0, rows.len() as f32 * 44.0 + 124.0);
+                self.window(r, t("DOSSIERS DE JEUX", "GAME FOLDERS"));
+                self.g.center(t("Les sous-dossiers comptent aussi. Aucun fichier n'est effacé.", "Subfolders count too. No file is ever deleted."), r.cx(), r.y + 56.0, 10.0, BAND);
+                draw_rows(&mut self.g, &mut self.clicks, &rows, at.min(rows.len() - 1), R::new(r.x + 24.0, r.y + 84.0, r.w - 48.0, 0.0), 44.0);
+                self.draw_hints(w, h, &choose);
             }
             Some(Popup::Pads { .. }) => self.draw_pads(w, h),
             Some(Popup::Setup { .. }) => self.draw_setup(w, h),
@@ -697,7 +752,7 @@ impl App {
         let scheme = p.scheme_text();
         let name = cut(&p.name(), ((c.w - 32.0) / 10.0) as usize);
         let auto = p.model == p.auto_model;
-        let four = self.session.as_ref().map(|s| is_four(s.nes.expansion));
+        let four = self.session.as_ref().map(|s| s.game.nes().is_some_and(|n| is_four(n.expansion)));
         let progress = match &self.popup {
             Some(Popup::Pads { held, ready: true }) => held
                 .get(i)
@@ -792,7 +847,7 @@ impl App {
     fn draw_keys(&mut self, w: f32, h: f32, pad: usize, at: usize) {
         const STEP: f32 = 34.0;
         let Some(p) = self.input.pads.get(pad) else { return };
-        let (keys, model, lit, name, player) = (p.keys(), p.model, p.lit, p.name(), p.player + 1);
+        let (keys, model, lit, name, player, layout) = (p.keys(), p.model, p.lit, p.name(), p.player + 1, p.layout());
         let mut rows: Vec<(String, String)> =
             keys.iter().map(|k| (model.label(*k).to_string(), format!("‹ {} ›", p.role(*k).name()))).collect();
         rows.push((t("Remettre comme au début", "Back to default").into(), String::new()));
@@ -800,7 +855,8 @@ impl App {
 
         let r = R::new(0.0, 0.0, w, h - 58.0).center(1000.0f32.min(w - 24.0), 628.0);
         self.window(r, t("RÉGLER LES TOUCHES", "BUTTON SETUP"));
-        self.g.center(&format!("{} {player}  {}", t("Joueur", "Player"), cut(&name, 50)), r.cx(), r.y + 50.0, 10.0, BAND);
+        let who = format!("{} {player}  {}, {}", t("Joueur", "Player"), cut(&name, 40), t("touches pour : ", "buttons for: "));
+        self.g.center(&format!("{who}{}", layout.name()), r.cx(), r.y + 50.0, 10.0, BAND);
 
         let left = R::new(r.x + 20.0, r.y + 78.0, r.w * 0.42, r.h - 98.0);
         self.g.round(left, 8.0, WHITE);
@@ -882,6 +938,12 @@ impl App {
         ];
         self.draw_hints(w, h, &hints);
     }
+}
+
+/// Garde la fin d'un chemin trop long : c'est elle qui dit de quel dossier il s'agit.
+fn tail(text: &str, max: usize) -> String {
+    let n = text.chars().count();
+    if n <= max { text.into() } else { format!("...{}", text.chars().skip(n + 3 - max).collect::<String>()) }
 }
 
 /// Lignes du journal à remarquer.

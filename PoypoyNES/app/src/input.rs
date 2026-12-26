@@ -5,8 +5,9 @@ use crate::config::Config;
 use crate::journal::log;
 use crate::lang::t;
 use crate::pads::{Key, Model, KEYS};
-use crate::roles::{self, Role, Scheme};
+use crate::roles::{self, Layout, Role, Scheme, LAYOUTS};
 use crate::twins::{self, Census, Twins, View};
+use consoles::button;
 use nes_core::nes::*;
 use sdl2::controller::{Axis, Button, GameController};
 use sdl2::joystick::{HatState, Joystick, PowerLevel};
@@ -16,11 +17,13 @@ use sdl2::{GameControllerSubsystem, JoystickSubsystem};
 use std::time::Instant;
 
 /// Bits ajoutés aux boutons de la NES : commandes de l'application.
-pub const MENU: u16 = 0x100;
-pub const FAST: u16 = 0x200;
-pub const SAVE: u16 = 0x400;
-pub const LOAD: u16 = 0x800;
-pub const REPORT: u16 = 0x1000;
+pub const MENU: u32 = 0x100;
+pub const FAST: u32 = 0x200;
+pub const SAVE: u32 = 0x400;
+pub const LOAD: u32 = 0x800;
+pub const REPORT: u32 = 0x1000;
+/// Dans les menus seulement : ajoute le jeu aux favoris ou l'en retire.
+pub const FAVOURITE: u32 = 0x2000;
 pub const PLAYERS: usize = 4;
 
 /// Les croix et les deux boutons d'action ; tout le reste peut manquer sur une manette.
@@ -79,8 +82,10 @@ pub struct Pad {
     custom: Option<Map>,
     /// Rang dans `roles::schemes` : quels boutons font A et B.
     scheme: usize,
-    /// Rôles changés par le joueur.
-    roles: Vec<(Key, Role)>,
+    /// Rôles changés par le joueur, pour chaque disposition.
+    roles: [Vec<(Key, Role)>; LAYOUTS.len()],
+    /// Disposition de la console en cours.
+    layout: Layout,
     /// Select et Start viennent d'être tenus ensemble, et l'un des deux l'est encore.
     chord: bool,
     pub player: usize,
@@ -187,8 +192,17 @@ impl Pad {
         *all.get(self.scheme).unwrap_or(&all[0])
     }
     pub fn role(&self, k: Key) -> Role {
-        let own = self.roles.iter().find(|r| r.0 == k).map(|r| r.1);
-        own.unwrap_or_else(|| Role::usual(k, self.scheme()))
+        let own = self.own_roles().iter().find(|r| r.0 == k).map(|r| r.1);
+        own.unwrap_or_else(|| self.usual(k))
+    }
+    fn usual(&self, k: Key) -> Role {
+        Role::usual(k, self.scheme(), self.layout, self.model.shows(Key::North))
+    }
+    fn own_roles(&self) -> &Vec<(Key, Role)> {
+        &self.roles[self.layout as usize]
+    }
+    pub fn layout(&self) -> Layout {
+        self.layout
     }
     /// Touches que cette manette peut avoir, dans l'ordre des questions du réglage.
     pub fn keys(&self) -> Vec<Key> {
@@ -209,11 +223,15 @@ impl Pad {
             let v: Vec<_> = keys.map(|k| self.model.label(k)).collect();
             if v.is_empty() { "-".into() } else { v.join(t(" ou ", " or ")) }
         };
-        format!("{} {}, {} {}", t("SAUT A :", "JUMP A:"), list(Role::A), t("COURSE B :", "RUN B:"), list(Role::B))
+        if self.layout == Layout::Two {
+            return format!("{} {}, {} {}", t("SAUT A :", "JUMP A:"), list(Role::A), t("COURSE B :", "RUN B:"), list(Role::B));
+        }
+        let all: Vec<String> = self.layout.actions().iter().map(|r| format!("{}={}", r.name(), list(*r))).collect();
+        all.join(" ")
     }
     /// Rôles changés par le joueur, pour le journal et le fichier de réglages.
     fn roles_text(&self) -> String {
-        let v: Vec<String> = self.roles.iter().map(|(k, r)| format!("{k:?}={r:?}")).collect();
+        let v: Vec<String> = self.own_roles().iter().map(|(k, r)| format!("{k:?}={r:?}")).collect();
         if v.is_empty() { "touches habituelles".into() } else { v.join(",") }
     }
 
@@ -296,15 +314,17 @@ impl Pad {
 
     /// Lit la manette : boutons pour le jeu selon le réglage, et boutons pour les menus,
     /// qui ne changent jamais pour qu'un réglage raté reste facile à refaire.
-    fn read(&mut self, turbo: bool) -> (u16, u16) {
+    fn read(&mut self, turbo: bool) -> (u32, u32) {
         self.lit = self.physical();
         let on = || KEYS.into_iter().filter(|k| self.lit & k.bit() != 0);
         let mut game = on().fold(0, |r, k| r | self.role(k).bits(turbo));
         let usual = roles::schemes(self.model.nintendo(), true)[0];
-        let mut menu = on().fold(0, |r, k| r | Role::usual(k, usual).bits(true));
+        let mut menu = on().fold(0, |r, k| {
+            r | if k == Key::West { FAVOURITE } else { Role::usual(k, usual, Layout::Two, true).bits(true) }
+        });
         // Select et Start ensemble ouvrent toujours le menu, quel que soit leur rôle.
         let both = Key::Select.bit() | Key::Start.bit();
-        let both_roles = (BTN_SELECT | BTN_START) as u16;
+        let both_roles = (BTN_SELECT | BTN_START) as u32;
         if self.lit & both == both || game & both_roles == both_roles {
             self.chord = true;
         } else if self.lit & both == 0 && game & both_roles == 0 {
@@ -362,11 +382,17 @@ pub struct Input {
     twins: Twins,
     clock: Instant,
     census: Option<Census>,
+    layout: Layout,
 }
 
 impl Input {
     pub fn new(joys: JoystickSubsystem, ctrls: GameControllerSubsystem) -> Self {
-        Input { joys, ctrls, pads: Vec::new(), copies: Vec::new(), twins: Twins::default(), clock: Instant::now(), census: None }
+        Input { joys, ctrls, pads: Vec::new(), copies: Vec::new(), twins: Twins::default(), clock: Instant::now(), census: None, layout: Layout::Two }
+    }
+    /// Les touches suivent la console choisie.
+    pub fn set_layout(&mut self, layout: Layout) {
+        self.layout = layout;
+        self.pads.iter_mut().chain(&mut self.copies).for_each(|p| p.layout = layout);
     }
     /// Une manette vient d'être branchée ; rend sa place dans la liste.
     pub fn plug(&mut self, index: u32, cfg: &Config) -> Option<usize> {
@@ -416,8 +442,8 @@ impl Input {
         let player = self.free_player();
         let triggers = if pad.is_some() { trigger_axes(joy.instance_id()) } else { Vec::new() };
         let scheme = saved("ab").and_then(|v| v.parse().ok()).unwrap_or(0);
-        let roles = saved("roles").map(roles::parse).unwrap_or_default();
-        let new = Pad { joy, pad, labels, guid, slot, maker, rest, triggers, custom, scheme, roles, chord: false, player, model, auto_model, lit: 0 };
+        let roles = LAYOUTS.map(|l| saved(l.setting()).map(roles::parse).unwrap_or_default());
+        let new = Pad { joy, pad, labels, guid, slot, maker, rest, triggers, custom, scheme, roles, layout: self.layout, chord: false, player, model, auto_model, lit: 0 };
         log(format!("Manette connectée : {}", new.details()));
         new.show_player();
         self.pads.push(new);
@@ -502,8 +528,8 @@ impl Input {
     pub fn next_scheme(&mut self, i: usize, cfg: &mut Config) {
         let p = &mut self.pads[i];
         let face = |k: Key| matches!(k, Key::East | Key::South | Key::North | Key::West);
-        if p.roles.iter().any(|r| face(r.0)) {
-            p.roles.retain(|r| !face(r.0));
+        if p.own_roles().iter().any(|r| face(r.0)) {
+            p.roles[p.layout as usize].retain(|r| !face(r.0));
             p.scheme = 0;
         } else {
             p.scheme = (p.scheme + 1) % roles::schemes(p.model.nintendo(), p.model.shows(Key::North)).len();
@@ -514,16 +540,16 @@ impl Input {
     }
     pub fn set_role(&mut self, i: usize, k: Key, role: Role, cfg: &mut Config) {
         let p = &mut self.pads[i];
-        p.roles.retain(|r| r.0 != k);
-        if Role::usual(k, p.scheme()) != role {
-            p.roles.push((k, role));
+        p.roles[p.layout as usize].retain(|r| r.0 != k);
+        if p.usual(k) != role {
+            p.roles[p.layout as usize].push((k, role));
         }
         self.keep_roles(i, cfg);
     }
     /// Remet les rôles habituels et oublie les touches montrées par le joueur.
     pub fn reset_keys(&mut self, i: usize, cfg: &mut Config) {
         let p = &mut self.pads[i];
-        p.roles.clear();
+        p.roles[p.layout as usize].clear();
         p.scheme = 0;
         if p.pad.is_some() {
             p.custom = None;
@@ -535,7 +561,7 @@ impl Input {
     }
     fn keep_roles(&self, i: usize, cfg: &mut Config) {
         let p = &self.pads[i];
-        cfg.set(&format!("roles.{}", p.slot), if p.roles.is_empty() { String::new() } else { p.roles_text() });
+        cfg.set(&format!("{}.{}", p.layout.setting(), p.slot), if p.own_roles().is_empty() { String::new() } else { p.roles_text() });
     }
     pub fn customize(&mut self, i: usize, map: Map, cfg: &mut Config) {
         let p = &mut self.pads[i];
@@ -548,8 +574,8 @@ impl Input {
     /// Boutons des quatre joueurs ; le clavier joue avec la première manette.
     /// Sans multitap, les manettes 3 et 4 jouent avec les joueurs 1 et 2.
     /// Rend aussi les boutons pour les menus, toutes manettes confondues.
-    pub fn read(&mut self, keys: &KeyboardState, four: bool) -> ([u16; PLAYERS], u16) {
-        let (mut r, mut menu) = ([0u16; PLAYERS], 0);
+    pub fn read(&mut self, keys: &KeyboardState, four: bool) -> ([u32; PLAYERS], u32) {
+        let (mut r, mut menu) = ([0u32; PLAYERS], 0);
         // Quinze appuis par seconde.
         let turbo = self.clock.elapsed().as_millis() / 33 % 2 == 0;
         for p in &mut self.pads {
@@ -571,18 +597,35 @@ impl Input {
             (Scancode::Backspace, BTN_SELECT),
         ] {
             if keys.is_scancode_pressed(k) {
-                r[0] |= bit as u16;
-                menu |= bit as u16;
+                menu |= bit as u32;
+                if self.layout != Layout::MegaDrive || !matches!(bit, BTN_A | BTN_B) {
+                    r[0] |= bit as u32;
+                }
             }
+        }
+        let more: &[(Scancode, u32)] = match self.layout {
+            Layout::Two => &[],
+            Layout::MegaDrive => &[
+                (Scancode::Z, button::A), (Scancode::X, button::B), (Scancode::C, button::C),
+                (Scancode::A, button::X), (Scancode::S, button::Y), (Scancode::D, button::Z),
+            ],
+            Layout::Snes => &[
+                (Scancode::S, button::X), (Scancode::A, button::Y), (Scancode::Q, button::L), (Scancode::W, button::R),
+            ],
+            Layout::Advance => &[(Scancode::A, button::L), (Scancode::S, button::R)],
+        };
+        r[0] |= more.iter().filter(|k| keys.is_scancode_pressed(k.0)).fold(0, |a, k| a | k.1);
+        if keys.is_scancode_pressed(Scancode::F2) {
+            menu |= FAVOURITE;
         }
         (r.map(clean), clean(menu))
     }
 }
 
 /// Gauche et droite ensemble sont impossibles sur la vraie croix et font planter des jeux.
-fn clean(mut b: u16) -> u16 {
-    let lr = (BTN_LEFT | BTN_RIGHT) as u16;
-    let ud = (BTN_UP | BTN_DOWN) as u16;
+fn clean(mut b: u32) -> u32 {
+    let lr = (BTN_LEFT | BTN_RIGHT) as u32;
+    let ud = (BTN_UP | BTN_DOWN) as u32;
     if b & lr == lr {
         b &= !lr;
     }
@@ -620,7 +663,10 @@ fn parse_map(s: &str) -> Option<Map> {
 }
 
 /// Nom d'un bouton de la console, pour le journal.
-pub fn names(buttons: u16) -> String {
+pub fn names(buttons: u32) -> String {
+    let more = [
+        (button::C, "C"), (button::X, "X"), (button::Y, "Y"), (button::Z, "Z"), (button::L, "L"), (button::R, "R"),
+    ];
     let all = [
         (BTN_UP, "haut"),
         (BTN_DOWN, "bas"),
@@ -631,7 +677,8 @@ pub fn names(buttons: u16) -> String {
         (BTN_SELECT, "Select"),
         (BTN_START, "Start"),
     ];
-    let on: Vec<&str> = all.iter().filter(|b| buttons & b.0 as u16 != 0).map(|b| b.1).collect();
+    let all = all.map(|b| (b.0 as u32, b.1)).into_iter().chain(more);
+    let on: Vec<&str> = all.filter(|b| buttons & b.0 != 0).map(|b| b.1).collect();
     if on.is_empty() { "rien".into() } else { on.join(" + ") }
 }
 
@@ -657,6 +704,6 @@ mod tests {
     }
     #[test]
     fn directions_opposees_annulees() {
-        assert_eq!(clean((BTN_LEFT | BTN_RIGHT | BTN_A) as u16), BTN_A as u16);
+        assert_eq!(clean((BTN_LEFT | BTN_RIGHT | BTN_A) as u32), BTN_A as u32);
     }
 }

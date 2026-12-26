@@ -1,12 +1,15 @@
-//! Accueil façon Mini NES : jaquettes qui défilent, sauvegardes dessous, menu en haut.
+//! Accueil façon Mini NES : choix de la console, puis jaquettes qui défilent, sauvegardes dessous, menu en haut.
 
-use crate::covers::{Downloader, Progress, Wanted};
+use crate::covers::{self, Downloader, Progress, Wanted};
+use crate::game::{Console, CONSOLES};
 use crate::gfx::{self, cut, wrap, Gfx, BACK, BAND, BODY, BODY_SHADE, DARK, DOT, GRAY, PANEL, R, RED, SHADOW, SLOT, WHITE};
 use crate::icons::{self, Icon};
 use crate::journal::log;
 use crate::lang::{self, t, yes_no};
 use crate::library::{self, Entry, Found, STATES};
 use crate::menus::Popup;
+use crate::pads::Key;
+use crate::shelves::{self, Favourites, Shelf};
 use crate::{config, Act, App, Nav, Screen};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
@@ -21,6 +24,7 @@ const LABELS: [u32; 6] = [0xFF2F_6DB5, 0xFF3C_8C4E, 0xFFB5_762A, 0xFF7A_4BA3, 0x
 #[derive(Clone, Copy, PartialEq)]
 enum Zone {
     Menu,
+    Consoles,
     Games,
     Saves,
 }
@@ -51,12 +55,23 @@ const MENU: [(Entrance, &Icon); 9] = [
 
 pub struct Home {
     zone: Zone,
-    games: Vec<Entry>,
+    /// Écran sous le menu : consoles ou jeux.
+    under: Zone,
+    /// Tous les jeux trouvés.
+    library: Vec<Entry>,
+    pub folders: Vec<PathBuf>,
+    pub favourites: Favourites,
+    /// Rayons qui ont des jeux, et celui qui est ouvert.
+    shelves: Vec<Shelf>,
+    shelf: usize,
+    /// Jeux du rayon ouvert, dans l'ordre affiché.
+    games: Vec<usize>,
     game: usize,
     menu: usize,
     slot: usize,
     /// Positions animées : défilement, et ouverture des sauvegardes (0 à 1).
     scroll: f32,
+    shelf_scroll: f32,
     panel: f32,
     by_date: bool,
     /// Emplacement à remplacer si le joueur confirme.
@@ -76,12 +91,19 @@ fn towards(v: &mut f32, target: f32, speed: f32) {
 impl Home {
     pub fn new() -> Self {
         Home {
-            zone: Zone::Games,
+            zone: Zone::Consoles,
+            under: Zone::Consoles,
+            library: Vec::new(),
+            folders: Vec::new(),
+            favourites: Favourites::default(),
+            shelves: Vec::new(),
+            shelf: 0,
             games: Vec::new(),
             game: 0,
             menu: 0,
             slot: 0,
             scroll: 0.0,
+            shelf_scroll: 0.0,
             panel: 0.0,
             by_date: false,
             replace: None,
@@ -91,35 +113,93 @@ impl Home {
         }
     }
     fn selected(&self) -> Option<&Entry> {
-        self.games.get(self.game)
+        self.library.get(*self.games.get(self.game)?)
     }
-    /// Au retour d'un jeu, on se retrouve devant les jaquettes.
-    pub fn show_games(&mut self) {
-        self.zone = Zone::Games;
+    fn selected_mut(&mut self) -> Option<&mut Entry> {
+        self.library.get_mut(*self.games.get(self.game)?)
+    }
+    fn at(&self, i: usize) -> &Entry {
+        &self.library[self.games[i]]
+    }
+    fn shelf(&self) -> Shelf {
+        self.shelves.get(self.shelf).copied().unwrap_or(Shelf::Of(Console::Nes))
+    }
+    /// Console du jeu ou du rayon choisi.
+    pub fn console(&self) -> Option<Console> {
+        match self.shelf() {
+            Shelf::Of(c) => Some(c),
+            Shelf::Favourites => self.selected().map(|g| g.console),
+        }
+    }
+    /// Au retour d'un jeu, on se retrouve devant les jaquettes de sa console.
+    pub fn show_games(&mut self, game: &Path) {
+        let Some(console) = self.library.iter().find(|g| g.path == game).map(|g| g.console) else { return };
+        (self.zone, self.under) = (Zone::Games, Zone::Games);
+        if self.shelf() != Shelf::Favourites || self.selected().is_none_or(|g| g.path != game) {
+            self.open_shelf(Shelf::Of(console));
+        }
+        if let Some(i) = self.games.iter().position(|i| self.library[*i].path == game) {
+            self.game = i;
+            self.scroll = i as f32;
+        }
+    }
+    fn open_shelf(&mut self, shelf: Shelf) {
+        self.shelf = self.shelves.iter().position(|s| *s == shelf).unwrap_or(0);
+        self.shelf_scroll = self.shelf as f32;
+        self.fill();
+    }
+    /// Remplit le rayon ouvert, en gardant le jeu choisi s'il y est toujours.
+    fn fill(&mut self) {
+        let keep = self.selected().map(|g| g.path.clone());
+        let shelf = self.shelf();
+        let old = self.game;
+        self.games = (0..self.library.len()).filter(|i| self.on_shelf(shelf, *i)).collect();
+        let lib = &self.library;
+        self.games.sort_by_cached_key(|i| {
+            let g = &lib[*i];
+            (g.title.to_lowercase(), g.name.to_lowercase(), g.folder.to_lowercase())
+        });
+        if self.by_date {
+            self.games.sort_by_key(|i| std::cmp::Reverse(lib[*i].saves.as_ref().and_then(|s| s.played)));
+        }
+        let same = self.games.iter().position(|i| Some(&lib[*i].path) == keep.as_ref());
+        self.game = same.unwrap_or(old.min(self.games.len().saturating_sub(1)));
+        self.scroll = self.game as f32;
+    }
+    fn on_shelf(&self, shelf: Shelf, i: usize) -> bool {
+        match shelf {
+            Shelf::Favourites => self.favourites.has(&self.library[i]),
+            Shelf::Of(c) => self.library[i].console == c,
+        }
+    }
+    fn count(&self, shelf: Shelf) -> usize {
+        (0..self.library.len()).filter(|i| self.on_shelf(shelf, *i)).count()
+    }
+    /// Reçoit la liste complète ; les consoles sans jeu ne sont pas montrées.
+    fn receive(&mut self, list: Vec<Entry>, shelf: Option<Shelf>) {
+        self.library = list;
+        let full = CONSOLES.into_iter().map(Shelf::Of).filter(|s| self.count(*s) > 0);
+        self.shelves = full.chain([Shelf::Favourites]).collect();
+        self.games.clear();
+        self.open_shelf(shelf.unwrap_or(Shelf::Of(Console::Nes)));
     }
     /// Le jeu quitté vient peut-être d'écrire des sauvegardes.
     pub fn refresh_saves(&mut self) {
-        for g in &mut self.games {
+        for g in &mut self.library {
             if let Some(s) = &mut g.saves {
                 s.refresh();
             }
         }
         if self.by_date {
-            self.sort();
+            self.fill();
         }
-    }
-    fn sort(&mut self) {
-        let keep = self.selected().map(|g| g.path.clone());
-        self.games.sort_by_cached_key(|g| (g.title.to_lowercase(), g.name.to_lowercase(), g.folder.to_lowercase()));
-        if self.by_date {
-            self.games.sort_by_key(|g| std::cmp::Reverse(g.saves.as_ref().and_then(|s| s.played)));
-        }
-        self.game = self.games.iter().position(|g| Some(&g.path) == keep.as_ref()).unwrap_or(0);
-        self.scroll = self.game as f32;
     }
     pub fn jump(&mut self, letter: &str) {
+        if self.zone == Zone::Consoles {
+            return;
+        }
         let n = self.games.len();
-        let ok = |i: &usize| self.games[*i].title.to_lowercase().starts_with(letter);
+        let ok = |i: &usize| self.at(*i).title.to_lowercase().starts_with(letter);
         if let Some(i) = (self.game + 1..n).chain(0..n.min(self.game + 1)).find(ok) {
             self.game = i;
         }
@@ -135,20 +215,42 @@ impl App {
 
     pub(crate) fn find_folder(&mut self) {
         self.home.by_date = self.cfg.flag("tri_date", false);
-        let own = self.cfg.get("dossier_jeux").map(PathBuf::from).filter(|p| p.is_dir());
-        let from_mesen = || {
-            let d = config::mesen_dir()?;
-            config::mesen_setting(&d, "GameFolder").map(PathBuf::from).filter(|p| p.is_dir())
-        };
-        if let Some(dir) = own.or_else(from_mesen) {
-            self.open_folder(&dir);
+        // Un dossier absent reste dans la liste : c'est peut-être un disque externe débranché.
+        self.home.folders = (0..MAX_FOLDERS).filter_map(|i| self.cfg.get(&folder_key(i))).map(PathBuf::from).collect();
+        if self.home.folders.is_empty() {
+            let mesen = config::mesen_dir().and_then(|d| config::mesen_setting(&d, "GameFolder"));
+            self.home.folders.extend(mesen.map(PathBuf::from).filter(|p| p.is_dir()));
         }
+        self.read_folders();
     }
-    pub(crate) fn open_folder(&mut self, dir: &Path) {
-        self.cfg.set("dossier_jeux", dir.display());
+    pub(crate) fn add_folder(&mut self, dir: &Path) {
+        if self.home.folders.iter().any(|d| d == dir) {
+            self.say(t("Ce dossier est déjà dans la liste", "This folder is already in the list"));
+        } else if self.home.folders.len() == MAX_FOLDERS {
+            self.say(t("La liste des dossiers est pleine", "The folder list is full"));
+        } else {
+            self.home.folders.push(dir.to_path_buf());
+            self.say(t("Dossier ajouté, je cherche les jeux", "Folder added, looking for games"));
+        }
+        self.read_folders();
+    }
+    /// Ne fait qu'oublier le dossier : rien n'y est effacé.
+    pub(crate) fn remove_folder(&mut self, i: usize) {
+        self.home.folders.remove(i);
+        self.say(t("Dossier retiré de la liste, ses fichiers sont intacts", "Folder removed from the list, its files are untouched"));
+        self.read_folders();
+    }
+    /// Garde la liste des dossiers dans les réglages et relit les jeux.
+    pub(crate) fn read_folders(&mut self) {
+        for i in 0..MAX_FOLDERS {
+            match self.home.folders.get(i) {
+                Some(d) => self.cfg.set(&folder_key(i), d.display()),
+                None => self.cfg.remove(&folder_key(i)),
+            }
+        }
         self.home.download = None;
         self.home.status.clear();
-        self.home.loading = Some(library::load(dir.to_path_buf(), self.cfg.saves(), self.covers_dir()));
+        self.home.loading = Some(library::load(self.home.folders.clone(), self.cfg.saves(), self.covers_dir()));
     }
     fn covers_dir(&self) -> PathBuf {
         self.cfg.dir().join("Jaquettes")
@@ -158,7 +260,7 @@ impl App {
         if self.screen != Screen::Home {
             return self.say(t("Reviens à l'accueil et choisis le jeu à traduire", "Go back home and pick the game first"));
         }
-        let Some(g) = self.home.games.get_mut(self.home.game) else { return };
+        let Some(g) = self.home.selected_mut() else { return };
         let path = g.path.clone();
         match library::install_patch(&path, file) {
             Ok(()) => {
@@ -174,7 +276,8 @@ impl App {
     }
     pub(crate) fn set_cover(&mut self, image: &Path) {
         let dir = self.covers_dir();
-        let Some(g) = self.home.games.get_mut(self.home.game) else { return };
+        let Some(g) = self.home.selected_mut() else { return };
+        let dir = covers::folder(&dir, g.console);
         let ext = image.extension().unwrap_or_default().to_string_lossy().to_lowercase();
         let file = dir.join(format!("{}.{ext}", g.name));
         let ok = std::fs::read(image).ok().filter(|d| image::load_from_memory(d).is_ok());
@@ -187,18 +290,22 @@ impl App {
         }
     }
     #[cfg(windows)]
-    fn ask_folder(&mut self) {
-        let mut d = rfd::FileDialog::new().set_title(t("Dossier de tes jeux NES", "NES game folder"));
+    pub(crate) fn ask_folder(&mut self) {
+        let mut d = rfd::FileDialog::new().set_title(t("Dossier de tes jeux", "Game folder"));
         if let Some(p) = self.cfg.get("dossier_jeux") {
             d = d.set_directory(p);
         }
         if let Some(p) = d.pick_folder() {
-            self.open_folder(&p);
+            self.add_folder(&p);
         }
     }
     #[cfg(windows)]
     fn ask_game(&mut self) {
-        let mut d = rfd::FileDialog::new().add_filter("NES", &["nes", "fds", "zip", "7z"]);
+        const GAMES: [&str; 23] = [
+            "nes", "fds", "zip", "7z", "sms", "gg", "sg", "md", "gen", "bin", "smd", "32x", "cue", "chd", "sfc", "smc", "fig", "swc",
+            "gb", "gbc", "gba", "agb", "pce",
+        ];
+        let mut d = rfd::FileDialog::new().add_filter(t("Jeux", "Games"), &GAMES);
         if let Some(p) = self.cfg.get("dossier_jeux") {
             d = d.set_directory(p);
         }
@@ -207,7 +314,7 @@ impl App {
         }
     }
     #[cfg(not(windows))]
-    fn ask_folder(&mut self) {
+    pub(crate) fn ask_folder(&mut self) {
         self.say(t("Glisse un dossier de jeux sur la fenêtre", "Drop a game folder on the window"));
     }
     #[cfg(not(windows))]
@@ -220,22 +327,30 @@ impl App {
         while let Some(f) = self.home.loading.as_ref().and_then(|r| r.try_recv().ok()) {
             match f {
                 Found::List(list) => {
-                    log(format!("{} jeux dans le dossier, {} avec jaquette", list.len(), list.iter().filter(|g| g.cover.is_some()).count()));
+                    let covers = list.iter().filter(|g| g.cover.is_some()).count();
                     let last = self.cfg.get("dernier_jeu").map(PathBuf::from);
-                    self.home.games = list;
-                    self.home.sort();
-                    self.home.game = self.home.games.iter().position(|g| Some(&g.path) == last.as_ref()).unwrap_or(0);
-                    self.home.scroll = self.home.game as f32;
+                    let of_last = list.iter().find(|g| Some(&g.path) == last.as_ref()).map(|g| Shelf::Of(g.console));
+                    let shelf = self.cfg.get("dernier_rayon").and_then(Shelf::from_key).or(of_last);
+                    let h = &mut self.home;
+                    h.receive(list, shelf);
+                    let each: Vec<_> = h.shelves.iter().map(|s| format!("{} {}", s.name(), h.count(*s))).collect();
+                    log(format!("{} jeux trouvés, {covers} avec jaquette : {}", h.library.len(), each.join(", ")));
+                    if let Some(i) = h.games.iter().position(|i| Some(&h.library[*i].path) == last.as_ref()) {
+                        (h.game, h.scroll) = (i, i as f32);
+                    }
+                    if h.games.is_empty() && h.zone == Zone::Games {
+                        (h.zone, h.under) = (Zone::Consoles, Zone::Consoles);
+                    }
                 }
                 Found::Saves(path, saves) => {
-                    if let Some(g) = self.home.games.iter_mut().find(|g| g.path == path) {
+                    if let Some(g) = self.home.library.iter_mut().find(|g| g.path == path) {
                         g.saves = Some(saves);
                     }
                 }
                 Found::End => {
                     self.home.loading = None;
                     if self.home.by_date {
-                        self.home.sort();
+                        self.home.fill();
                     }
                     self.start_downloads();
                 }
@@ -245,7 +360,7 @@ impl App {
             match p {
                 Progress::Game(n, total, path, file) => {
                     self.home.status = format!("{} {n}/{total}", t("Jaquettes", "Box art"));
-                    if let Some(g) = self.home.games.iter_mut().find(|g| g.path == path) {
+                    if let Some(g) = self.home.library.iter_mut().find(|g| g.path == path) {
                         g.cover = file.or(g.cover.take());
                     }
                 }
@@ -270,6 +385,7 @@ impl App {
         if h.scroll == target {
             h.scroll = h.game as f32;
         }
+        towards(&mut h.shelf_scroll, h.shelf as f32, ms / 75.0);
         if h.replace.is_some_and(|r| r.1.elapsed() > Duration::from_millis(3500)) {
             h.replace = None;
         }
@@ -280,13 +396,14 @@ impl App {
         }
         let want: Vec<Wanted> = self
             .home
-            .games
+            .library
             .iter()
             .filter(|g| g.cover.is_none())
             .map(|g| Wanted {
                 name: g.name.clone(),
                 path: g.path.clone(),
                 crc: g.saves.as_ref().map_or([0; 2], |s| s.crc),
+                console: g.console,
                 disk: g.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("fds")),
             })
             .collect();
@@ -303,11 +420,27 @@ impl App {
             Zone::Menu => match n {
                 Nav::Left => self.home.menu = (self.home.menu + MENU.len() - 1) % MENU.len(),
                 Nav::Right => self.home.menu = (self.home.menu + 1) % MENU.len(),
-                Nav::Down | Nav::Back => self.home.zone = Zone::Games,
+                Nav::Down | Nav::Back => self.home.zone = self.home.under,
                 Nav::Ok => self.enter(MENU[self.home.menu].0),
                 _ => {}
             },
+            Zone::Consoles => {
+                let shelves = self.home.shelves.len();
+                match n {
+                    Nav::Left if shelves > 0 => self.choose_shelf((self.home.shelf + shelves - 1) % shelves),
+                    Nav::Right if shelves > 0 => self.choose_shelf((self.home.shelf + 1) % shelves),
+                    Nav::Up => self.home.zone = Zone::Menu,
+                    Nav::Ok if self.home.library.is_empty() => self.ask_folder(),
+                    Nav::Ok | Nav::Down if self.home.games.is_empty() => {
+                        self.say(t("Choisis un jeu, puis ajoute-le aux favoris", "Pick a game, then add it to the favourites"));
+                    }
+                    Nav::Ok | Nav::Down => (self.home.zone, self.home.under) = (Zone::Games, Zone::Games),
+                    _ => {}
+                }
+            }
             Zone::Games => match n {
+                Nav::Back => (self.home.zone, self.home.under) = (Zone::Consoles, Zone::Consoles),
+                Nav::Favourite => self.toggle_favourite(),
                 Nav::Left if count > 0 => self.home.game = (self.home.game + count - 1) % count,
                 Nav::Right if count > 0 => self.home.game = (self.home.game + 1) % count,
                 Nav::Up => self.home.zone = Zone::Menu,
@@ -318,7 +451,7 @@ impl App {
                 Nav::Select if count > 0 => {
                     self.home.by_date = !self.home.by_date;
                     self.cfg.set_flag("tri_date", self.home.by_date);
-                    self.home.sort();
+                    self.home.fill();
                     self.say(if self.home.by_date { t("Tri par date", "Sorted by date") } else { t("Tri par titre", "Sorted by title") });
                 }
                 Nav::Ok => match self.home.selected().map(|g| g.path.clone()) {
@@ -328,6 +461,9 @@ impl App {
                 _ => {}
             },
             Zone::Saves => {
+                if n == Nav::Favourite {
+                    return self.toggle_favourite();
+                }
                 if n != Nav::Select {
                     self.home.replace = None;
                 }
@@ -343,9 +479,41 @@ impl App {
                             self.start(&p, Some(slot));
                         }
                     }
-                    Nav::Down => {}
+                    Nav::Down | Nav::Favourite => {}
                 }
             }
+        }
+    }
+    fn choose_shelf(&mut self, i: usize) {
+        self.home.shelf = i;
+        self.home.fill();
+        self.cfg.set("dernier_rayon", self.home.shelf().key());
+    }
+    fn toggle_favourite(&mut self) {
+        let h = &mut self.home;
+        let Some(i) = h.games.get(h.game) else { return };
+        let done = h.favourites.toggle(&h.library[*i]);
+        if h.shelf() == Shelf::Favourites {
+            h.fill();
+            if h.games.is_empty() {
+                (h.zone, h.under) = (Zone::Consoles, Zone::Consoles);
+            }
+        }
+        match done {
+            Ok(true) => self.say(t("Ajouté aux favoris", "Added to favourites")),
+            Ok(false) => self.say(t("Retiré des favoris", "Removed from favourites")),
+            Err(e) => {
+                log(format!("Favoris non enregistrés : {e}"));
+                self.say(t("Favoris non enregistrés", "Favourites not saved"));
+            }
+        }
+    }
+    /// Touche des favoris sur la manette du joueur.
+    fn favourite_key(&self) -> &'static str {
+        match self.input.pads.first() {
+            Some(p) if p.model.shows(Key::West) => p.model.label(Key::West),
+            Some(_) => "SELECT 1 s",
+            None => "F2",
         }
     }
     fn enter(&mut self, e: Entrance) {
@@ -357,7 +525,7 @@ impl App {
                 lang::set_english(!lang::english());
                 self.cfg.set("langue", if lang::english() { "en" } else { "fr" });
             }
-            Entrance::Folder => self.ask_folder(),
+            Entrance::Folder => self.popup = Some(Popup::Folders(0)),
             Entrance::Open => self.ask_game(),
             Entrance::Speedrun => self.toggle_speedrun(),
             Entrance::Journal => self.popup = Some(Popup::Journal(None)),
@@ -374,7 +542,7 @@ impl App {
     /// Range la dernière partie dans l'emplacement choisi, ou le premier libre.
     fn store_last(&mut self) {
         let h = &mut self.home;
-        let Some(s) = h.games.get_mut(h.game).and_then(|g| g.saves.as_mut()) else { return };
+        let Some(s) = h.games.get(h.game).and_then(|i| h.library[*i].saves.as_mut()) else { return };
         if !s.states[0] {
             return self.say(t("Joue d'abord à ce jeu", "Play this game first"));
         }
@@ -398,7 +566,7 @@ impl App {
         }
     }
     pub(crate) fn home_wheel(&mut self, y: i32) {
-        self.home.zone = Zone::Games;
+        self.home.zone = self.home.under;
         self.home_nav(if y > 0 { Nav::Right } else { Nav::Left });
     }
     pub(crate) fn home_click(&mut self, a: Act) {
@@ -406,6 +574,11 @@ impl App {
             Act::Menu(i) => {
                 (self.home.zone, self.home.menu) = (Zone::Menu, i);
                 self.enter(MENU[i].0);
+            }
+            Act::Shelf(i) if i == self.home.shelf && self.home.zone == Zone::Consoles => self.home_nav(Nav::Ok),
+            Act::Shelf(i) => {
+                self.home.zone = Zone::Consoles;
+                self.choose_shelf(i);
             }
             Act::Card(i) if self.home.zone != Zone::Saves && i == self.home.game => {
                 self.home.zone = Zone::Games;
@@ -424,8 +597,10 @@ impl App {
     pub(crate) fn draw_home(&mut self) {
         let (w, h) = self.g.ui_view();
         self.g.fill(R::new(0.0, 0.0, w, h), BACK);
-        if self.home.games.is_empty() {
+        if self.home.library.is_empty() {
             self.draw_empty(w, h);
+        } else if self.home.under == Zone::Consoles {
+            self.draw_shelves(w, h);
         } else {
             self.draw_carousel(w, h);
             self.draw_strip(w, h);
@@ -440,8 +615,8 @@ impl App {
         self.g.fill(R::new(0.0, TOP - 14.0, w, 14.0), DARK);
         self.g.fill(R::new(0.0, TOP - 9.0, w, 4.0), RED);
         self.g.text(concat!("VERSION ", env!("CARGO_PKG_VERSION")), 28.0, 9.0, 10.0, BAND);
-        self.g.text("POYPOY", 28.0, 27.0, 24.0, RED);
-        self.g.text("NES", 28.0, 56.0, 14.0, DARK);
+        self.g.text("CONSOLES", 28.0, 27.0, 13.0, DARK);
+        self.g.text("POYPOY", 28.0, 48.0, 24.0, RED);
         const STEP: f32 = 68.0;
         let left = w - 24.0 - MENU.len() as f32 * STEP;
         for (i, (entry, icon)) in MENU.iter().enumerate() {
@@ -457,7 +632,7 @@ impl App {
                     Entrance::Pads => t("MANETTES", "GAMEPADS").into(),
                     Entrance::Options => "OPTIONS".into(),
                     Entrance::Language => t("LANGUE : FRANÇAIS", "LANGUAGE: ENGLISH").into(),
-                    Entrance::Folder => t("DOSSIER DE JEUX", "GAME FOLDER").into(),
+                    Entrance::Folder => t("DOSSIERS DE JEUX", "GAME FOLDERS").into(),
                     Entrance::Open => t("OUVRIR UN JEU", "OPEN A GAME").into(),
                     Entrance::Speedrun => format!("SPEEDRUN : {}", yes_no(self.cfg.flag("speedrun", false))),
                     Entrance::Journal => t("JOURNAL", "LOG").into(),
@@ -468,6 +643,39 @@ impl App {
             }
             self.clicks.push((area, Act::Menu(i)));
         }
+    }
+
+    /// Consoles qui ont des jeux, puis les favoris.
+    fn draw_shelves(&mut self, w: f32, h: f32) {
+        let cy = 290.0 + (h - 720.0) * 0.42;
+        self.g.fill(R::new(0.0, cy - 100.0, w, 200.0), BAND);
+        let mut order: Vec<usize> = (0..self.home.shelves.len()).collect();
+        // Les plus éloignées d'abord.
+        let far = |i: &usize| (*i as f32 - self.home.shelf_scroll).abs();
+        order.sort_by(|a, b| far(b).total_cmp(&far(a)));
+        for i in order {
+            let shelf = self.home.shelves[i];
+            let card = card_at(i as f32 - self.home.shelf_scroll, w, cy);
+            if card.right() < 0.0 || card.x > w {
+                continue;
+            }
+            self.g.round(card.shift(6.0, 8.0), 6.0, SHADOW);
+            if i == self.home.shelf {
+                self.g.round(card.inflate(7.0), 10.0, if self.home.zone == Zone::Menu { DARK } else { RED });
+            }
+            self.g.round(card, 5.0, WHITE);
+            let art = R::new(card.x + 10.0, card.y + 10.0, card.w - 20.0, card.h - 72.0);
+            self.g.fill(art, BODY_SHADE);
+            shelves::draw(&mut self.g, shelf, art.inflate(-6.0));
+            self.g.center(&cut(shelf.name(), ((card.w - 10.0) / 11.0) as usize), card.cx(), art.bottom() + 16.0, 11.0, DARK);
+            let n = self.home.count(shelf);
+            let count = format!("{n} {}", if n > 1 { t("jeux", "games") } else { t("jeu", "game") });
+            self.g.center(&count, card.cx(), art.bottom() + 38.0, 10.0, BAND);
+            self.clicks.push((card, Act::Shelf(i)));
+        }
+        self.g.center(self.home.shelf().name(), w / 2.0, cy + 184.0, 20.0, DARK);
+        let status = self.home.status.clone();
+        self.g.right(&status, w - 28.0, h - BOTTOM - 18.0, 10.0, DARK);
     }
 
     fn draw_carousel(&mut self, w: f32, h: f32) {
@@ -494,12 +702,9 @@ impl App {
             return;
         }
         let index = index as usize;
-        let game = self.home.games[index].clone();
-        let offset = position as f32 - self.home.scroll;
-        let focus = (1.0 - offset.abs()).max(0.0);
-        let (cw, ch) = (188.0 + 50.0 * focus, 246.0 + 70.0 * focus);
-        let x = w / 2.0 + offset * SPACING + offset.clamp(-1.0, 1.0) * 16.0;
-        let card = R::new(x - cw / 2.0, cy - ch / 2.0, cw, ch);
+        let game = self.home.at(index).clone();
+        let card = card_at(position as f32 - self.home.scroll, w, cy);
+        let (cw, ch, x) = (card.w, card.h, card.cx());
         self.g.round(card.shift(6.0, 8.0), 6.0, SHADOW);
         if index == self.home.game {
             self.g.round(card.inflate(7.0), 10.0, if self.home.zone == Zone::Menu { DARK } else { RED });
@@ -516,6 +721,15 @@ impl App {
             let tag = R::new(art.right() - 58.0, art.y + 4.0, 54.0, 18.0);
             self.g.round(tag, 4.0, RED);
             self.g.center("PATCH", tag.cx(), tag.cy() - 4.0, 9.0, WHITE);
+        }
+        if self.home.favourites.has(&game) {
+            shelves::star(&mut self.g, R::new(art.x + 4.0, art.y + 4.0, 26.0, 26.0));
+        }
+        if self.home.shelf() == Shelf::Favourites {
+            let wide = gfx::width(game.console.tag(), 9.0) + 14.0;
+            let tag = R::new(art.x + 4.0, art.bottom() - 22.0, wide, 18.0);
+            self.g.round(tag, 4.0, DARK);
+            self.g.center(game.console.tag(), tag.cx(), tag.cy() - 4.0, 9.0, WHITE);
         }
         for i in 1..STATES {
             let used = game.saves.as_ref().is_some_and(|s| s.states[i]);
@@ -552,13 +766,14 @@ impl App {
                 self.g.fill(item.inflate(4.0), RED);
             }
             self.g.fill(item, WHITE);
-            let game = self.home.games[index].clone();
+            let game = self.home.at(index).clone();
             self.draw_art(&game, item.inflate(-2.0));
             if self.home.panel == 0.0 {
                 self.clicks.push((item, Act::Thumb(index)));
             }
         }
-        self.g.text(&format!("{}/{n}", self.home.game + 1), 28.0, y + 58.0, 10.0, DARK);
+        let place = format!("{}  {}/{n}", self.home.shelf().name(), self.home.game + 1);
+        self.g.text(&place, 28.0, y + 58.0, 10.0, DARK);
         let status = self.home.status.clone();
         self.g.right(&status, w - 28.0, y + 58.0, 10.0, DARK);
     }
@@ -599,6 +814,7 @@ impl App {
     }
 
     fn draw_home_bottom(&mut self, w: f32, h: f32) {
+        let star = self.favourite_key();
         let hints: Vec<(&str, &str, Nav)> = match self.home.zone {
             Zone::Menu => vec![("A", t("Choisir", "Select"), Nav::Ok), ("B", t("Retour", "Back"), Nav::Back)],
             Zone::Saves => vec![
@@ -606,14 +822,14 @@ impl App {
                 ("SELECT", t("Ranger la partie", "Store last game"), Nav::Select),
                 ("B", t("Retour", "Back"), Nav::Back),
             ],
-            Zone::Games if self.home.games.is_empty() => {
-                vec![("A", t("Choisir", "Choose"), Nav::Ok), ("↑", "Menu", Nav::Up)]
-            }
+            Zone::Consoles => vec![("A", t("Choisir", "Choose"), Nav::Ok), ("↑", t("Menu, quitter", "Menu, quit"), Nav::Up)],
             Zone::Games => vec![
                 ("A", t("Jouer", "Play"), Nav::Ok),
                 ("↓", t("Sauvegardes", "Saves"), Nav::Down),
+                (star, t("Favori", "Favourite"), Nav::Favourite),
                 ("SELECT", if self.home.by_date { t("Tri par titre", "Sort by title") } else { t("Tri par date", "Sort by date") }, Nav::Select),
-                ("↑", t("Menu, quitter", "Menu, quit"), Nav::Up),
+                ("B", "Consoles", Nav::Back),
+                ("↑", "Menu", Nav::Up),
             ],
         };
         self.draw_hints(w, h, &hints);
@@ -651,6 +867,19 @@ impl App {
         }
         self.clicks.push((band, Act::Folder));
     }
+}
+
+const MAX_FOLDERS: usize = 9;
+/// « dossier_jeux », puis « dossier_jeux.2 »… : le premier est celui des anciennes versions.
+fn folder_key(i: usize) -> String {
+    if i == 0 { "dossier_jeux".into() } else { format!("dossier_jeux.{}", i + 1) }
+}
+/// Place d'une carte du carrousel, `offset` cartes à droite du milieu.
+fn card_at(offset: f32, w: f32, cy: f32) -> R {
+    let focus = (1.0 - offset.abs()).max(0.0);
+    let (cw, ch) = (188.0 + 50.0 * focus, 246.0 + 70.0 * focus);
+    let x = w / 2.0 + offset * SPACING + offset.clamp(-1.0, 1.0) * 16.0;
+    R::new(x - cw / 2.0, cy - ch / 2.0, cw, ch)
 }
 
 /// Cartouche générique, pour un jeu sans jaquette et jamais lancé.

@@ -60,6 +60,8 @@ pub struct Machine {
     media: Media,
     out: Out,
     rate: u64,
+    /// Temps de jeu dû et pas encore joué, en secondes.
+    owed: f64,
 }
 
 impl Machine {
@@ -67,12 +69,13 @@ impl Machine {
     pub fn new(media: Media, region: Option<Region>, saves: Saves) -> Result<Self, String> {
         let mut out = Out { battery: Battery(saves), ..Out::default() };
         let engine = guard(|| start::start(&media, region, &mut out))??;
-        let mut m = Machine { engine, media, out, rate: 0 };
+        let mut m = Machine { engine, media, out, rate: 0, owed: 0.0 };
         m.ready();
         Ok(m)
     }
     fn ready(&mut self) {
         self.rate = 0;
+        self.owed = 0.0;
         self.set_rate(RATE);
         // Donne tout de suite la taille et la cadence.
         self.engine.show(&mut self.out);
@@ -81,10 +84,23 @@ impl Machine {
         self.media.system
     }
 
-    /// Joue une image. Après une erreur, il ne faut plus rien demander au jeu que `restart`.
+    /// Joue la durée d'une image. Après une erreur, il ne faut plus rien demander au jeu que `restart`.
     pub fn run_frame(&mut self, pads: &[u32]) -> Result<(), String> {
         let (engine, out) = (&mut self.engine, &mut self.out);
-        guard(|| engine.frame(pads, out))?
+        let period = 1.0 / out.screen.fps;
+        self.owed += period;
+        let (before, start) = (out.sound.0.len(), self.owed);
+        while self.owed > period * 0.25 {
+            guard(|| engine.frame(pads, out))??;
+            self.owed -= out.screen.lasted.max(period * 0.1);
+        }
+        // Une Game Boy dont le son est éteint donne deux fois moins d'échantillons : le reste est du silence.
+        let (got, want) = (out.sound.0.len() - before, 2 * ((start - self.owed) * self.rate as f64) as usize);
+        if got * 10 < want * 9 {
+            let quiet = out.sound.0.last_chunk::<2>().copied().unwrap_or_default();
+            out.sound.0.extend(quiet.iter().cycle().take(want - got));
+        }
+        Ok(())
     }
 
     /// Dernière image, en 0xFFRRGGBB.

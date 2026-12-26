@@ -30,6 +30,8 @@ impl System {
     pub fn of(name: &str, head: &[u8], len: u64) -> Option<System> {
         let ext = name.rsplit_once('.')?.1.to_ascii_lowercase();
         let sega = head.get(0x100..0x110).is_some_and(|h| h.windows(4).any(|w| w == b"SEGA"));
+        // Une image de CD sans son fichier « .cue » n'est pas une cartouche.
+        let sega = sega && !head.starts_with(b"SEGADISCSYSTEM");
         let s32x = sega && head[0x100..0x110].windows(3).any(|w| w == b"32X");
         Some(match ext.as_str() {
             "sms" => System::MasterSystem,

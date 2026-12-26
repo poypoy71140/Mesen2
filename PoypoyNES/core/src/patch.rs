@@ -27,8 +27,17 @@ pub fn apply_to_game(rom: &[u8], patch: &[u8]) -> Result<Vec<u8>, Problem> {
             }
         }
     }
+    Err(refusal(patch))
+}
+/// Même chose pour une cartouche d'une autre console, dont on ne sait pas vérifier le contenu.
+pub fn apply_to_other(rom: &[u8], patch: &[u8]) -> Result<Vec<u8>, Problem> {
+    // Beaucoup de fichiers de Super Nintendo ont 512 octets de trop, que le BPS ne connaît pas.
+    let bare = || rom.get(512..).filter(|_| patch.starts_with(b"BPS1") && rom.len() % 1024 == 512);
+    apply(rom, patch).or_else(|| apply(bare()?, patch)).ok_or_else(|| refusal(patch))
+}
+fn refusal(patch: &[u8]) -> Problem {
     let readable = patch.starts_with(b"PATCH") && ips(&[], &patch[5..]).is_some() || patch.starts_with(b"BPS1");
-    Err(if readable { Problem::OtherGame } else { Problem::Damaged })
+    if readable { Problem::OtherGame } else { Problem::Damaged }
 }
 
 fn plausible(rom: &[u8], out: &[u8]) -> bool {
