@@ -42,6 +42,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "arm7tdmi-emu"
+version = "0.15.1"
+source = "git+https://github.com/jsgroth/jgenesis?rev=0c8b052428efc1567d902694ca8e70481edf4bf8#0c8b052428efc1567d902694ca8e70481edf4bf8"
+dependencies = [
+ "bincode",
+ "jgenesis-common",
+ "jgenesis-proc-macros",
+ "log",
+]
+
+[[package]]
 name = "arrayvec"
 version = "0.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -469,11 +480,21 @@ name = "consoles"
 version = "0.1.0"
 dependencies = [
  "bincode",
+ "cdrom",
+ "gb-config",
+ "gb-core",
+ "gba-config",
+ "gba-core",
  "genesis-config",
  "genesis-core",
  "jgenesis-common",
+ "pce-config",
+ "pce-core",
+ "segacd-core",
  "smsgg-config",
  "smsgg-core",
+ "snes-config",
+ "snes-core",
 ]
 
 [[package]]
@@ -871,6 +892,58 @@ dependencies = [
 ]
 
 [[package]]
+name = "gb-config"
+version = "0.15.1"
+source = "git+https://github.com/jsgroth/jgenesis?rev=0c8b052428efc1567d902694ca8e70481edf4bf8#0c8b052428efc1567d902694ca8e70481edf4bf8"
+dependencies = [
+ "bincode",
+ "jgenesis-common",
+ "jgenesis-proc-macros",
+]
+
+[[package]]
+name = "gb-core"
+version = "0.15.1"
+source = "git+https://github.com/jsgroth/jgenesis?rev=0c8b052428efc1567d902694ca8e70481edf4bf8#0c8b052428efc1567d902694ca8e70481edf4bf8"
+dependencies = [
+ "bincode",
+ "dsp",
+ "gb-config",
+ "jgenesis-common",
+ "jgenesis-proc-macros",
+ "log",
+ "rand 0.10.5",
+ "thiserror",
+]
+
+[[package]]
+name = "gba-config"
+version = "0.15.1"
+source = "git+https://github.com/jsgroth/jgenesis?rev=0c8b052428efc1567d902694ca8e70481edf4bf8#0c8b052428efc1567d902694ca8e70481edf4bf8"
+dependencies = [
+ "bincode",
+ "jgenesis-common",
+ "jgenesis-proc-macros",
+]
+
+[[package]]
+name = "gba-core"
+version = "0.15.1"
+source = "git+https://github.com/jsgroth/jgenesis?rev=0c8b052428efc1567d902694ca8e70481edf4bf8#0c8b052428efc1567d902694ca8e70481edf4bf8"
+dependencies = [
+ "arm7tdmi-emu",
+ "bincode",
+ "crc",
+ "dsp",
+ "gb-core",
+ "gba-config",
+ "jgenesis-common",
+ "jgenesis-proc-macros",
+ "log",
+ "thiserror",
+]
+
+[[package]]
 name = "generic-array"
 version = "0.14.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -993,6 +1066,17 @@ name = "hex"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
+
+[[package]]
+name = "huc6280-emu"
+version = "0.15.1"
+source = "git+https://github.com/jsgroth/jgenesis?rev=0c8b052428efc1567d902694ca8e70481edf4bf8#0c8b052428efc1567d902694ca8e70481edf4bf8"
+dependencies = [
+ "bincode",
+ "jgenesis-common",
+ "log",
+ "rand 0.10.5",
+]
 
 [[package]]
 name = "iana-time-zone"
@@ -1609,6 +1693,33 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
 
 [[package]]
+name = "pce-config"
+version = "0.15.1"
+source = "git+https://github.com/jsgroth/jgenesis?rev=0c8b052428efc1567d902694ca8e70481edf4bf8#0c8b052428efc1567d902694ca8e70481edf4bf8"
+dependencies = [
+ "bincode",
+ "jgenesis-common",
+ "jgenesis-proc-macros",
+]
+
+[[package]]
+name = "pce-core"
+version = "0.15.1"
+source = "git+https://github.com/jsgroth/jgenesis?rev=0c8b052428efc1567d902694ca8e70481edf4bf8#0c8b052428efc1567d902694ca8e70481edf4bf8"
+dependencies = [
+ "bincode",
+ "cdrom",
+ "crc",
+ "dsp",
+ "huc6280-emu",
+ "jgenesis-common",
+ "jgenesis-proc-macros",
+ "log",
+ "pce-config",
+ "thiserror",
+]
+
+[[package]]
 name = "percent-encoding"
 version = "2.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2221,6 +2332,61 @@ dependencies = [
 ]
 
 [[package]]
+name = "snes-config"
+version = "0.15.1"
+source = "git+https://github.com/jsgroth/jgenesis?rev=0c8b052428efc1567d902694ca8e70481edf4bf8#0c8b052428efc1567d902694ca8e70481edf4bf8"
+dependencies = [
+ "bincode",
+ "jgenesis-common",
+ "jgenesis-proc-macros",
+]
+
+[[package]]
+name = "snes-coprocessors"
+version = "0.15.1"
+source = "git+https://github.com/jsgroth/jgenesis?rev=0c8b052428efc1567d902694ca8e70481edf4bf8#0c8b052428efc1567d902694ca8e70481edf4bf8"
+dependencies = [
+ "arm7tdmi-emu",
+ "bincode",
+ "bytemuck",
+ "jgenesis-common",
+ "jgenesis-proc-macros",
+ "log",
+ "thiserror",
+ "time",
+ "wdc65816-emu",
+]
+
+[[package]]
+name = "snes-core"
+version = "0.15.1"
+source = "git+https://github.com/jsgroth/jgenesis?rev=0c8b052428efc1567d902694ca8e70481edf4bf8#0c8b052428efc1567d902694ca8e70481edf4bf8"
+dependencies = [
+ "bincode",
+ "crc",
+ "dsp",
+ "jgenesis-common",
+ "jgenesis-proc-macros",
+ "log",
+ "rand 0.10.5",
+ "snes-config",
+ "snes-coprocessors",
+ "spc700-emu",
+ "thiserror",
+ "wdc65816-emu",
+]
+
+[[package]]
+name = "spc700-emu"
+version = "0.15.1"
+source = "git+https://github.com/jsgroth/jgenesis?rev=0c8b052428efc1567d902694ca8e70481edf4bf8#0c8b052428efc1567d902694ca8e70481edf4bf8"
+dependencies = [
+ "bincode",
+ "jgenesis-common",
+ "log",
+]
+
+[[package]]
 name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2283,7 +2449,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.4",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -2694,6 +2860,16 @@ dependencies = [
  "dlib",
  "log",
  "pkg-config",
+]
+
+[[package]]
+name = "wdc65816-emu"
+version = "0.15.1"
+source = "git+https://github.com/jsgroth/jgenesis?rev=0c8b052428efc1567d902694ca8e70481edf4bf8#0c8b052428efc1567d902694ca8e70481edf4bf8"
+dependencies = [
+ "bincode",
+ "jgenesis-common",
+ "log",
 ]
 
 [[package]]

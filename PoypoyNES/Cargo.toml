@@ -6,4 +6,4 @@ resolver = "2"
 opt-level = 3
 lto = "fat"
 codegen-units = 1
-panic = "abort"
+# Un moteur qui plante ne doit pas fermer l'application : voir consoles::guard.

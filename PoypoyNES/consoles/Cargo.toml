@@ -6,12 +6,22 @@ license = "GPL-3.0-or-later"
 
 # Moteurs du projet jgenesis de James Groth (GPL-3), figés à une version précise.
 [dependencies]
+bincode = "2"
+cdrom = { git = "https://github.com/jsgroth/jgenesis", rev = "0c8b052428efc1567d902694ca8e70481edf4bf8" }
+gb-config = { git = "https://github.com/jsgroth/jgenesis", rev = "0c8b052428efc1567d902694ca8e70481edf4bf8" }
+gb-core = { git = "https://github.com/jsgroth/jgenesis", rev = "0c8b052428efc1567d902694ca8e70481edf4bf8" }
+gba-config = { git = "https://github.com/jsgroth/jgenesis", rev = "0c8b052428efc1567d902694ca8e70481edf4bf8" }
+gba-core = { git = "https://github.com/jsgroth/jgenesis", rev = "0c8b052428efc1567d902694ca8e70481edf4bf8" }
 genesis-config = { git = "https://github.com/jsgroth/jgenesis", rev = "0c8b052428efc1567d902694ca8e70481edf4bf8" }
 genesis-core = { git = "https://github.com/jsgroth/jgenesis", rev = "0c8b052428efc1567d902694ca8e70481edf4bf8" }
 jgenesis-common = { git = "https://github.com/jsgroth/jgenesis", rev = "0c8b052428efc1567d902694ca8e70481edf4bf8" }
+pce-config = { git = "https://github.com/jsgroth/jgenesis", rev = "0c8b052428efc1567d902694ca8e70481edf4bf8" }
+pce-core = { git = "https://github.com/jsgroth/jgenesis", rev = "0c8b052428efc1567d902694ca8e70481edf4bf8" }
+segacd-core = { git = "https://github.com/jsgroth/jgenesis", rev = "0c8b052428efc1567d902694ca8e70481edf4bf8" }
 smsgg-config = { git = "https://github.com/jsgroth/jgenesis", rev = "0c8b052428efc1567d902694ca8e70481edf4bf8" }
 smsgg-core = { git = "https://github.com/jsgroth/jgenesis", rev = "0c8b052428efc1567d902694ca8e70481edf4bf8" }
-bincode = "2"
+snes-config = { git = "https://github.com/jsgroth/jgenesis", rev = "0c8b052428efc1567d902694ca8e70481edf4bf8" }
+snes-core = { git = "https://github.com/jsgroth/jgenesis", rev = "0c8b052428efc1567d902694ca8e70481edf4bf8" }
 
 [[bin]]
 name = "console-test"
