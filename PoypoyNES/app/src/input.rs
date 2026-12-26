@@ -81,6 +81,8 @@ pub struct Pad {
     scheme: usize,
     /// Rôles changés par le joueur.
     roles: Vec<(Key, Role)>,
+    /// Select et Start viennent d'être tenus ensemble, et l'un des deux l'est encore.
+    chord: bool,
     pub player: usize,
     pub model: Model,
     pub auto_model: Model,
@@ -304,10 +306,14 @@ impl Pad {
         let both = Key::Select.bit() | Key::Start.bit();
         let both_roles = (BTN_SELECT | BTN_START) as u16;
         if self.lit & both == both || game & both_roles == both_roles {
-            game = MENU;
+            self.chord = true;
+        } else if self.lit & both == 0 && game & both_roles == 0 {
+            self.chord = false;
         }
-        if self.lit & both == both {
-            menu = MENU;
+        // Les deux doigts ne se lèvent jamais ensemble : la touche encore tenue ne doit pas
+        // compter seule, sinon Start validerait « Reprendre » et refermerait le menu.
+        if self.chord {
+            (game, menu) = (MENU, MENU);
         }
         (game, menu)
     }
@@ -411,7 +417,7 @@ impl Input {
         let triggers = if pad.is_some() { trigger_axes(joy.instance_id()) } else { Vec::new() };
         let scheme = saved("ab").and_then(|v| v.parse().ok()).unwrap_or(0);
         let roles = saved("roles").map(roles::parse).unwrap_or_default();
-        let new = Pad { joy, pad, labels, guid, slot, maker, rest, triggers, custom, scheme, roles, player, model, auto_model, lit: 0 };
+        let new = Pad { joy, pad, labels, guid, slot, maker, rest, triggers, custom, scheme, roles, chord: false, player, model, auto_model, lit: 0 };
         log(format!("Manette connectée : {}", new.details()));
         new.show_player();
         self.pads.push(new);
